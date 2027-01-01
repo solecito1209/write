@@ -4,9 +4,10 @@ import { get } from './db.js';
 export const INK = '#1c1c1e';
 export const TEMPLATES = {
   blank: 'En blanco', lines: 'Rayado', narrow: 'Rayado fino', grid: 'Cuadrícula', dots: 'Puntos',
-  cornell: 'Cornell', music: 'Pentagramas', planner: 'Planificador semanal', checklist: 'Lista de tareas',
+  cornell: 'Cornell', music: 'Pentagramas', planner: 'Semana', checklist: 'Tareas',
+  monthly: 'Mes', habits: 'Hábitos', meeting: 'Reunión', isometric: 'Isométrica',
 };
-const SPACING = { lines: 40, narrow: 28, grid: 32, dots: 32, cornell: 38, checklist: 48 };
+const SPACING = { lines: 40, narrow: 28, grid: 32, dots: 32, cornell: 38, checklist: 48, isometric: 36, meeting: 40 };
 export const spacingOf = (page) => page.spacing || SPACING[page.template] || 40;
 export const PAPERS = { white: '#ffffff', cream: '#fbf5e4', black: '#1d1e22' };
 const FONT = '-apple-system, system-ui, sans-serif';
@@ -92,11 +93,11 @@ export function drawPaper(ctx, page) {
     if (canvas) ctx.drawImage(canvas, 0, 0, w, h);
     return;
   }
-  const line = dark ? '#3b3e47' : '#d3dcea';
+  const line = page.bold ? (dark ? '#5d6270' : '#a9b8d0') : dark ? '#3b3e47' : '#d3dcea';
   ctx.save();
   ctx.strokeStyle = line;
   ctx.fillStyle = dark ? '#575b66' : '#b3bdce';
-  ctx.lineWidth = 1;
+  ctx.lineWidth = page.bold ? 2.5 : 1;
   const gap = spacingOf(page);
   ctx.beginPath();
   const hline = (y, x1 = 0, x2 = w) => { ctx.moveTo(x1, y); ctx.lineTo(x2, y); };
@@ -117,8 +118,36 @@ export function drawPaper(ctx, page) {
     [50, w / 2, w - 50].forEach((x) => vline(x, top, top + 4 * row));
   } else if (template === 'checklist') {
     for (let y = 140; y < h - 40; y += gap) { hline(y, 110, w - 60); const box = Math.min(24, gap - 8); ctx.rect(62, y - box - 2, box, box); }
+  } else if (template === 'isometric') {
+    const step = gap * Math.sqrt(3);
+    for (let x = step; x < w; x += step) vline(x);
+    for (let y = -w; y < h + w; y += gap * 2) {
+      ctx.moveTo(0, y); ctx.lineTo(w, y + w / Math.sqrt(3));
+      ctx.moveTo(0, y); ctx.lineTo(w, y - w / Math.sqrt(3));
+    }
+  } else if (template === 'monthly') {
+    const top = 190, cw = (w - 100) / 7, ch = (h - top - 60) / 6;
+    for (let r = 0; r <= 6; r++) hline(top + r * ch, 50, w - 50);
+    for (let c = 0; c <= 7; c++) vline(50 + c * cw, top, top + 6 * ch);
+  } else if (template === 'habits') {
+    const top = 170, rows = Math.floor((h - top - 50) / 46), left = 300, cw = (w - 50 - left) / 15;
+    for (let r = 0; r <= rows; r++) hline(top + r * 46, 50, w - 50);
+    vline(50, top, top + rows * 46);
+    for (let c = 0; c <= 15; c++) vline(left + c * cw, top, top + rows * 46);
+  } else if (template === 'meeting') {
+    hline(130, 60, w - 60); hline(190, 60, w - 60);
+    for (let y = 290; y < h * 0.68; y += gap) hline(y, 60, w - 60);
+    for (let y = h * 0.68 + 100; y < h - 40; y += gap) { hline(y, 100, w - 60); ctx.rect(62, y - 24, 20, 20); }
   }
   ctx.stroke();
+  const label = (text, x, y) => ctx.fillText(text, x, y);
+  if (['monthly', 'habits', 'meeting'].includes(template)) {
+    ctx.fillStyle = dark ? '#aeb2bd' : '#6b7486';
+    ctx.font = '600 22px ' + FONT;
+    if (template === 'monthly') ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].forEach((d, i) => label(d, 58 + i * (w - 100) / 7, 176));
+    else if (template === 'habits') { label('Hábito', 58, 156); for (let d = 0; d < 15; d++) label(String(d + 1), 306 + d * (w - 350) / 15, 156); }
+    else { label('Reunión', 60, 120); label('Fecha y asistentes', 60, 180); label('Notas', 60, 246); label('Pendientes', 60, h * 0.68 + 50); }
+  }
   if (template === 'dots') {
     for (let y = gap; y < h; y += gap) for (let x = gap; x < w; x += gap) ctx.fillRect(x - 1.2, y - 1.2, 2.4, 2.4);
   }
@@ -156,7 +185,7 @@ export function wrapText(text, size, width) {
 }
 export const textHeight = (i) => wrapText(i.text, i.size, i.w).length * i.size * 1.3;
 
-const penWidth = (s, pr) => {
+export const penWidth = (s, pr) => {
   if (s.pen === 'fountain') return s.size * (0.4 + pr * 1.2);
   if (s.pen === 'brush') return s.size * (0.15 + pr * pr * 4);
   return s.size;
@@ -223,6 +252,33 @@ function drawShape(ctx, s, color) {
   ctx.stroke();
 }
 
+/**
+ * Dibuja solo los tramos [from, to) de un trazo opaco: la latencia no crece con su longitud.
+ * `atStart` indica que points[0] es el principio real del trazo.
+ */
+export function drawSegments(ctx, s, from, to, page, atStart = true) {
+  const p = s.points;
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const single = s.pen === 'ball';
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.strokeStyle = inkColor(s.color, page);
+  ctx.lineWidth = s.size;
+  if (single) ctx.beginPath();
+  for (let i = from; i < to; i++) {
+    const a = atStart && i === 1 ? p[0] : mid(p[i - 1], p[i]);
+    const b = i === p.length - 1 ? p[i] : mid(p[i], p[i + 1]);
+    if (!single) { ctx.lineWidth = penWidth(s, p[i][2]); ctx.beginPath(); }
+    if (!single || i === from) ctx.moveTo(a[0], a[1]);
+    ctx.quadraticCurveTo(p[i][0], p[i][1], b[0], b[1]);
+    if (!single) ctx.stroke();
+  }
+  if (single) ctx.stroke();
+  ctx.restore();
+}
+// La tinta negra se ve blanca sobre papel negro.
+export const inkColor = (color, page) => (page.paperColor === 'black' && color === INK ? '#f2f2f7' : color);
+
 export function drawItem(ctx, item, page) {
   const dark = page.paperColor === 'black';
   // La tinta negra se ve blanca sobre papel negro.
@@ -268,6 +324,9 @@ export function drawItem(ctx, item, page) {
   ctx.restore();
 }
 
+/** Objetos de las capas que no están ocultas. */
+export const visibleItems = (page) => page.items.filter((i) => !page.hiddenLayers?.includes(i.layer || 0));
+
 export function drawPage(ctx, page, { hidden, alphaOf } = {}) {
   drawPaper(ctx, page);
   ctx.save();
@@ -275,7 +334,9 @@ export function drawPage(ctx, page, { hidden, alphaOf } = {}) {
   ctx.rect(0, 0, page.w, page.h);
   ctx.clip();
   // La cinta siempre queda por encima para poder tapar contenido.
-  const order = [...page.items.filter((i) => i.t !== 'tape'), ...page.items.filter((i) => i.t === 'tape')];
+  const shown = visibleItems(page);
+  if (shown.some((i) => i.layer)) shown.sort((a, b) => (a.layer || 0) - (b.layer || 0));
+  const order = [...shown.filter((i) => i.t !== 'tape'), ...shown.filter((i) => i.t === 'tape')];
   for (const item of order) {
     if (hidden?.has(item)) continue;
     ctx.globalAlpha = alphaOf ? alphaOf(item) : 1;

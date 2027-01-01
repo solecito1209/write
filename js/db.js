@@ -1,12 +1,13 @@
 // Almacenamiento local (IndexedDB). Todo vive en el dispositivo.
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-const STORES = ['notebooks', 'pages', 'folders', 'assets'];
+// «kit» guarda lo que sirve en todos los cuadernos: tu letra y tus elementos.
+const STORES = ['notebooks', 'pages', 'folders', 'assets', 'kit'];
 let db;
 
 export function openDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('apuntes', 2);
+    const req = indexedDB.open('apuntes', 3);
     req.onupgradeneeded = () => {
       const d = req.result;
       const t = req.transaction;
@@ -65,15 +66,23 @@ export const batch = ({ put: puts = {}, del: dels = {} }) => run(STORES, 'readwr
 
 /* Guardado diferido: agrupa cambios seguidos. */
 const dirty = new Map();
-let timer = null;
+let timer = null, waitingSince = 0;
 export function saveSoon(store, value) {
   dirty.set(store + ':' + value.id, [store, value]);
+  waitingSince ||= Date.now();
+  clearTimeout(timer);
+  timer = setTimeout(flush, 1500);
+}
+/** Aplaza el guardado mientras se escribe, sin pasar de unos segundos. */
+export function defer() {
+  if (!dirty.size || Date.now() - waitingSince > 8000) return;
   clearTimeout(timer);
   timer = setTimeout(flush, 1500);
 }
 export function forget(store, id) { dirty.delete(store + ':' + id); }
 export async function flush() {
   clearTimeout(timer);
+  waitingSince = 0;
   if (!dirty.size) return;
   const pending = [...dirty];
   dirty.clear();
@@ -96,6 +105,7 @@ export async function collectGarbage() {
     p.items.forEach((i) => i.asset && used.add(i.asset));
   }
   for (const n of await all('notebooks')) n.recordings?.forEach((r) => used.add(r.asset));
+  for (const k of await all('kit')) k.items?.forEach((i) => i.asset && used.add(i.asset));
   const assets = await all('assets');
   await batch({ del: { assets: assets.filter((a) => !used.has(a.id)).map((a) => a.id) } });
 }

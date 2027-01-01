@@ -3,6 +3,7 @@ import { initLobby, showLobby } from './lobby.js';
 import { initEditor, openEditor, closeEditor } from './editor.js';
 import { initUpdates, offerUpdate } from './update.js';
 import { toast, closeModals } from './ui.js';
+import { loadLetters } from './myletters.js';
 
 const lobby = document.querySelector('#lobby');
 const editor = document.querySelector('#editor');
@@ -27,6 +28,17 @@ async function open(id) {
   else sessionStorage.setItem('apuntes-open', id);
 }
 
+let switching = false;
+/** Cambia de pestaña sin pasar por el inicio. */
+async function change(id) {
+  if (switching) return;
+  switching = true;
+  try {
+    await closeEditor();
+    await open(id);
+  } finally { switching = false; }
+}
+
 async function exit() {
   await closeEditor();
   sessionStorage.removeItem('apuntes-open');
@@ -44,7 +56,8 @@ async function init() {
   }
   navigator.storage?.persist?.();
   initLobby(lobby, open);
-  initEditor(editor, exit);
+  await loadLetters();
+  initEditor(editor, exit, change);
   const last = sessionStorage.getItem('apuntes-open');
   if (last) await open(last); else { show(false); await showLobby(); }
   initUpdates(() => inNotebook);

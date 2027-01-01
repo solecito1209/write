@@ -1,8 +1,11 @@
 // Herramientas y entrada: Apple Pencil, dedos y ratón.
 import { el, icon, iconButton, toolButton, menu } from './ui.js';
-import { drawItem, bbox, spacingOf, samples, transform, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
+import { drawSegments, inkColor, penWidth, drawItem, bbox, spacingOf, samples, transform, visibleItems, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
+import * as db from './db.js';
 import { settings, saveSettings } from './settings.js';
-import { smooth, tidy, ruleFor } from './handwriting.js';
+import { improve, ruleFor } from './handwriting.js';
+import { saveElement } from './elements.js';
+import { letterModel, memory, remember } from './myletters.js';
 
 export const TOOL_LIST = [
   ['pen', 'Pluma', 'Pluma'], ['highlighter', 'Resaltador', 'Resaltar'], ['eraser', 'Borrador', 'Borrar'],
@@ -19,60 +22,74 @@ let hooks; // se rellena en createTools
 
 /* ---------- Opciones de la herramienta activa ---------- */
 
-export function toolOptions(refresh) {
+const SIZES = {
+  pen: [[2, 3.5, 6], 1, 20, 0.5], highlighter: [[16, 24, 36], 8, 60, 1], eraser: [[8, 16, 32], 4, 60, 1],
+  shape: [[2, 3.5, 6], 1, 20, 0.5], text: [[20, 28, 44], 12, 90, 2], tape: [[24, 36, 54], 14, 90, 2],
+};
+const quickKey = (tool) => ({ pen: 'ink', shape: 'ink', text: 'ink', highlighter: 'highlighter' })[tool];
+const FIXED = { sticky: STICKIES, tape: TAPES, laser: ['#ff2d55', '#0a84ff', '#30d158'] };
+const shown = (c) => (c === INK && hooks.dark() ? '#f2f2f7' : c);
+
+function helpers(refresh) {
   const tool = settings.tool;
   const o = settings[tool];
-  const set = (key, value) => { o[key] = value; saveSettings(); refresh(); };
+  const set = (key, value) => {
+    // Un color nuevo ocupa en la barra el sitio del que estaba elegido.
+    const quick = settings.quick[quickKey(tool)];
+    if (key === 'color' && quick && !quick.includes(value)) quick[Math.max(0, quick.indexOf(o.color))] = value;
+    o[key] = value;
+    saveSettings();
+    refresh();
+  };
+  const swatch = (c, onclick) => el('button', { class: 'swatch' + (o.color === c ? ' active' : ''), style: `--c:${shown(c)}`, 'aria-label': 'Color ' + shown(c), onclick });
+  const dots = () => el('div', { class: 'sizes' }, SIZES[tool][0].map((s, i) =>
+    el('button', { class: 'dot line' + (o.size === s ? ' active' : ''), style: `--d:${2 + i * 3}px`, 'aria-label': 'Grosor ' + (i + 1), onclick: () => set('size', s) })));
+  return { tool, o, set, swatch, dots };
+}
+
+/** Lo que está siempre a la vista en la barra: 3 grosores y 3 colores, como en Goodnotes. */
+export function quickOptions(refresh, more) {
+  const { tool, o, set, swatch, dots } = helpers(refresh);
+  const out = [];
+  if (SIZES[tool]) out.push(dots());
+  const quick = settings.quick[quickKey(tool)];
+  const colors = quick ? (quick.includes(o.color) ? quick : [...quick.slice(0, 2), o.color]) : FIXED[tool];
+  // Tocar otra vez el color elegido abre la paleta completa.
+  if (colors) out.push(el('div', { class: 'swatches' }, colors.map((c) => swatch(c, (e) => (o.color === c && quick ? more(e.currentTarget) : set('color', c))))));
+  if (tool === 'lasso' && hooks.clipboard()) out.push(el('button', { class: 'chip', onclick: () => hooks.paste() }, 'Pegar'));
+  return out;
+}
+
+/** El resto de ajustes: se abre tocando de nuevo la herramienta activa. */
+export function panelOptions(refresh) {
+  const { tool, o, set, swatch, dots } = helpers(refresh);
   const seg = (key, entries) => el('div', { class: 'seg' }, entries.map(([v, label]) =>
     el('button', { class: o[key] === v ? 'active' : '', onclick: () => set(key, v) }, label)));
   const chip = (key, label) => el('button', { class: 'chip' + (o[key] ? ' active' : ''), onclick: () => set(key, !o[key]) }, label);
-  const shown = (c) => (c === INK && hooks.dark() ? '#f2f2f7' : c);
-  const colors = (list, custom = true) => {
+  const colors = () => {
+    const list = tool === 'highlighter' ? HIGHLIGHTS : settings.colors;
     const picker = el('input', { type: 'color', value: o.color, 'aria-label': 'Color personalizado' });
     picker.onchange = () => set('color', picker.value);
-    return el('div', { class: 'swatches' },
-      list.map((c) => el('button', { class: 'swatch' + (o.color === c ? ' active' : ''), style: `--c:${shown(c)}`, 'aria-label': 'Color ' + shown(c), onclick: () => set('color', c) })),
-      custom && el('label', { class: 'swatch custom' + (list.includes(o.color) ? '' : ' active'), style: `--c:${shown(o.color)}` }, picker));
+    return el('div', { class: 'swatches' }, list.map((c) => swatch(c, () => set('color', c))),
+      el('label', { class: 'swatch custom' + (list.includes(o.color) ? '' : ' active'), style: `--c:${shown(o.color)}` }, picker));
   };
-  const sizes = (presets, min, max, step = 0.5) => {
+  const slider = () => {
+    const [, min, max, step] = SIZES[tool];
     const range = el('input', { type: 'range', min, max, step, value: o.size, 'aria-label': 'Grosor' });
     range.onchange = () => set('size', +range.value);
-    return el('div', { class: 'sizes' },
-      presets.map((s, i) => el('button', { class: 'dot' + (o.size === s ? ' active' : ''), style: `--d:${6 + i * 5}px`, 'aria-label': 'Grosor ' + (i + 1), onclick: () => set('size', s) })),
-      range);
+    return el('div', { class: 'sizes' }, dots(), range);
   };
-
-  const handwritingChip = (key, label) => el('button', {
-    class: 'chip' + (settings.handwriting[key] ? ' active' : ''),
-    onclick: () => { settings.handwriting[key] = !settings.handwriting[key]; saveSettings(); refresh(); },
-  }, label);
-
-  const delaySelect = () => {
-    const select = el('select', { class: 'chip', 'aria-label': 'Cuándo corregir la letra' },
-      [[3000, 'Corregir tras 3 s'], [4000, 'Corregir tras 4 s'], [6000, 'Corregir tras 6 s'], [10000, 'Corregir tras 10 s'], [0, 'Solo al cambiar de renglón']]
-        .map(([v, label]) => el('option', { value: v }, label)));
-    select.value = settings.handwriting.delay;
-    select.onchange = () => { settings.handwriting.delay = +select.value; saveSettings(); };
-    return select;
-  };
-
+  const hint = (text) => el('small', {}, text);
   switch (tool) {
-    case 'pen': return [
-      seg('kind', [['fountain', 'Estilográfica'], ['ball', 'Bolígrafo'], ['brush', 'Pincel'], ['pencil', 'Lápiz']]),
-      colors(settings.colors), sizes([2, 3.5, 6], 1, 20),
-      handwritingChip('smooth', 'Suavizar letra'), handwritingChip('align', 'Ordenar renglones'), delaySelect()];
-    case 'highlighter': return [colors(HIGHLIGHTS), sizes([16, 24, 36], 8, 60, 1), chip('straight', 'Línea recta')];
-    case 'eraser': return [seg('mode', [['stroke', 'Trazo entero'], ['pixel', 'Precisión']]), sizes([8, 16, 32], 4, 60, 1), chip('onlyHighlighter', 'Solo resaltador')];
-    case 'shape': return [
-      seg('kind', [['line', 'Línea'], ['arrow', 'Flecha'], ['rect', 'Rectángulo'], ['ellipse', 'Elipse'], ['triangle', 'Triángulo']]),
-      colors(settings.colors), sizes([2, 3.5, 6], 1, 20), chip('fill', 'Relleno')];
-    case 'text': return [colors(settings.colors), sizes([20, 28, 44], 12, 90, 2), el('small', {}, 'Toca la hoja para escribir.')];
-    case 'sticky': return [colors(STICKIES, false), el('small', {}, 'Toca la hoja para pegar una nota.')];
-    case 'tape': return [colors(TAPES), sizes([24, 36, 54], 14, 90, 2), el('small', {}, 'Toca una cinta para ver lo que tapa.')];
-    case 'laser': return [colors(['#ff2d55', '#0a84ff', '#30d158'], false), el('small', {}, 'No deja marca.')];
-    case 'lasso': return [
-      el('small', {}, 'Rodea algo para moverlo o cambiarlo.'),
-      hooks.clipboard() && el('button', { class: 'chip', onclick: () => hooks.paste() }, 'Pegar')].filter(Boolean);
+    case 'pen': return [seg('kind', [['fountain', 'Estilográfica'], ['ball', 'Bolígrafo'], ['brush', 'Pincel'], ['pencil', 'Lápiz']]), colors(), slider()];
+    case 'highlighter': return [colors(), slider(), chip('straight', 'Línea recta')];
+    case 'eraser': return [seg('mode', [['stroke', 'Trazo entero'], ['pixel', 'Precisión']]), slider(), chip('onlyHighlighter', 'Solo resaltador')];
+    case 'shape': return [seg('kind', [['line', 'Línea'], ['arrow', 'Flecha'], ['rect', 'Rectángulo'], ['ellipse', 'Elipse'], ['triangle', 'Triángulo']]), colors(), slider(), chip('fill', 'Relleno')];
+    case 'text': return [colors(), slider(), hint('Toca la hoja para escribir.')];
+    case 'sticky': return [el('div', { class: 'swatches' }, STICKIES.map((c) => swatch(c, () => set('color', c)))), hint('Toca la hoja para pegar una nota.')];
+    case 'tape': return [el('div', { class: 'swatches' }, TAPES.map((c) => swatch(c, () => set('color', c)))), slider(), hint('Toca una cinta para ver lo que tapa.')];
+    case 'laser': return [el('div', { class: 'swatches' }, FIXED.laser.map((c) => swatch(c, () => set('color', c)))), hint('No deja marca.')];
+    case 'lasso': return [hint('Rodea algo para moverlo o cambiarlo.')];
     default: return [];
   }
 }
@@ -95,7 +112,65 @@ export function createTools(ed, app) {
   };
   const toScreen = (x, y) => [x * ed.view.scale + ed.view.x, y * ed.view.scale + ed.view.y];
   const inPage = ([x, y]) => x >= 0 && y >= 0 && x <= ed.page.w && y <= ed.page.h;
-  const append = (item) => app.commit([...ed.page.items, item]);
+  // Lo nuevo va a la capa en la que se está escribiendo.
+  const append = (item) => app.commit([...ed.page.items, { ...item, layer: ed.layer || undefined }]);
+
+  /* ----- Punta del lápiz al flotar: con el tamaño y color con que va a salir ----- */
+  function drawTip(ctx, [x, y]) {
+    const tool = settings.tool, o = settings[tool], px = 1 / ed.view.scale;
+    if (!o && tool !== 'lasso') return;
+    const color = o?.color ? inkColor(o.color, ed.page) : '#7a4df0';
+    const circle = (r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); };
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5 * px;
+    if (tool === 'pen') {
+      ctx.globalAlpha = o.kind === 'pencil' ? 0.72 : 1;
+      circle(penWidth({ pen: o.kind, size: o.size }, 0.5) / 2);
+      ctx.fill();
+    } else if (tool === 'highlighter') {
+      ctx.globalAlpha = 0.45;
+      circle(o.size / 2);
+      ctx.fill();
+    } else if (tool === 'eraser') {
+      ctx.fillStyle = '#ffffff99';
+      ctx.strokeStyle = '#6b6b75';
+      circle(o.size);
+      ctx.fill();
+      ctx.stroke();
+    } else if (tool === 'shape') {
+      circle(o.size / 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x - 12 * px, y); ctx.lineTo(x + 12 * px, y);
+      ctx.moveTo(x, y - 12 * px); ctx.lineTo(x, y + 12 * px);
+      ctx.stroke();
+    } else if (tool === 'text') {
+      const h = o.size / 2, w = o.size / 6;
+      ctx.beginPath();
+      ctx.moveTo(x - w, y - h); ctx.lineTo(x + w, y - h);
+      ctx.moveTo(x, y - h); ctx.lineTo(x, y + h);
+      ctx.moveTo(x - w, y + h); ctx.lineTo(x + w, y + h);
+      ctx.stroke();
+    } else if (tool === 'sticky') {
+      ctx.globalAlpha = 0.7;
+      ctx.fillRect(x, y, 40, 40);
+    } else if (tool === 'tape') {
+      ctx.globalAlpha = 0.7;
+      ctx.fillRect(x - o.size / 2, y - o.size / 2, o.size, o.size);
+    } else if (tool === 'laser') {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 16;
+      circle(7 * px);
+      ctx.fill();
+    } else {
+      ctx.setLineDash([5 * px, 4 * px]);
+      circle(12 * px);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   /* ----- Regla ----- */
   const RULER_H = 90;
@@ -156,8 +231,8 @@ export function createTools(ed, app) {
   }
   function waitToTidy() {
     clearTimeout(tidyTimer);
-    const { delay } = settings.handwriting;
-    if (pending.length && delay) tidyTimer = setTimeout(() => { if (!ed.action) flushTidy(); }, delay);
+    const { wait } = settings.handwriting;
+    if (pending.length && wait) tidyTimer = setTimeout(() => { if (!ed.action) flushTidy(); }, wait);
   }
   function flushTidy() {
     clearTimeout(tidyTimer);
@@ -167,13 +242,16 @@ export function createTools(ed, app) {
     applyTidy(batch.filter((s) => ed.page.items.includes(s)));
   }
   // Es un cambio aparte en el historial: «Deshacer» devuelve la letra original.
+  const improved = (strokes, options) => improve(strokes, {
+    ...options, spacing: ruleFor(ed.page),
+    samples: [...memory(), ...ed.page.items.filter((i) => i.t === 'stroke' && i.tool === 'pen')],
+    model: letterModel(),
+  });
   function applyTidy(strokes) {
     if (!strokes.length) return;
     const { smooth: soften, align } = settings.handwriting;
-    const soft = strokes.map((s) => (soften ? { ...s, points: smooth(s.points) } : s));
-    const ordered = align ? tidy(soft, { spacing: ruleFor(ed.page) }) : new Map();
-    const changes = new Map();
-    strokes.forEach((s, i) => { const next = ordered.get(soft[i]) || soft[i]; if (next !== s) changes.set(s, next); });
+    const changes = improved(strokes, { soften, align });
+    remember(strokes.map((s) => changes.get(s) || s));
     if (!changes.size) return;
     app.commit(ed.page.items.map((i) => changes.get(i) || i), { repaint: false });
     app.morph([...changes]);
@@ -197,7 +275,8 @@ export function createTools(ed, app) {
       }, 550);
     };
     arm();
-    let ahead = [];
+    let ahead = [], drawn = 1, view = '';
+    const incremental = tool === 'pen' && o.kind !== 'pencil';
     return {
       predict(pts) { ahead = straight || snap ? [] : pts.slice(0, 2); },
       move(pt) {
@@ -208,17 +287,31 @@ export function createTools(ed, app) {
         if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) * ed.view.scale >= 0.7) stroke.points.push(pt);
         if (Math.hypot(pt[0] - anchor[0], pt[1] - anchor[1]) * ed.view.scale > 6) { anchor = pt; arm(); }
       },
-      draw(ctx) { drawItem(ctx, shape || (ahead.length ? { ...stroke, points: [...stroke.points, ...ahead] } : stroke), ed.page); },
+      draw(ctx) {
+        const pts = stroke.points, n = pts.length;
+        if (shape || !incremental || n < 3) {
+          if (shape && drawn > 1) { app.clearInk(); drawn = 1; }
+          drawItem(ctx, shape || (ahead.length ? { ...stroke, points: [...pts, ...ahead] } : stroke), ed.page);
+          return;
+        }
+        // Lo ya escrito se queda en su capa; cada fotograma solo añade lo nuevo y la punta.
+        if (view !== app.viewKey()) { view = app.viewKey(); app.clearInk(); drawn = 1; }
+        if (n - 1 > drawn) { drawSegments(app.inkContext(), stroke, drawn, n - 1, ed.page); drawn = n - 1; }
+        const tip = { ...stroke, points: [pts[n - 2], pts[n - 1], ...ahead] };
+        drawSegments(ctx, tip, 1, tip.points.length, ed.page, false);
+      },
       end() {
         clearTimeout(holdTimer);
         const item = shape || stroke;
+        if (ed.layer) item.layer = ed.layer;
         const writing = tool === 'pen' && !shape && !snap;
         app.commit([...ed.page.items, item], { repaint: false });
         app.paintOnTop((ctx) => drawItem(ctx, item, ed.page));
+        app.clearInk();
         if (writing && (settings.handwriting.align || settings.handwriting.smooth)) queueTidy(item);
         if (ed.page.items.some((i) => i.t === 'tape')) app.schedule(true);
       },
-      cancel() { clearTimeout(holdTimer); },
+      cancel() { clearTimeout(holdTimer); app.clearInk(); },
     };
   }
 
@@ -246,7 +339,7 @@ export function createTools(ed, app) {
       const next = [];
       let hitAny = false;
       for (const item of items) {
-        const skip = o.onlyHighlighter && item.tool !== 'highlighter';
+        const skip = (o.onlyHighlighter && item.tool !== 'highlighter') || ed.page.hiddenLayers?.includes(item.layer || 0);
         // Texto, imágenes y notas se quitan con el lazo, no con el borrador.
         if (skip || !['stroke', 'shape', 'tape'].includes(item.t)) { next.push(item); continue; }
         const reach = o.size + item.size / 2;
@@ -359,13 +452,13 @@ export function createTools(ed, app) {
       end() {
         const small = poly.every((p) => Math.hypot(p[0] - start[0], p[1] - start[1]) * ed.view.scale < 8);
         if (small) { // un toque selecciona el objeto de encima
-          const hit = [...ed.page.items].reverse().find((i) => {
+          const hit = visibleItems(ed.page).reverse().find((i) => {
             const b = bbox(i);
             return start[0] >= b.x - 6 && start[0] <= b.x + b.w + 6 && start[1] >= b.y - 6 && start[1] <= b.y + b.h + 6;
           });
           select(hit ? [hit] : []);
         } else {
-          select(ed.page.items.filter((i) => {
+          select(visibleItems(ed.page).filter((i) => {
             const pts = samples(i);
             return pts.filter((p) => inPolygon(p, poly)).length >= pts.length * 0.6;
           }));
@@ -406,10 +499,10 @@ export function createTools(ed, app) {
       iconButton('paste', 'Duplicar', () => { copy(); paste(); }),
       iconButton('palette', 'Color', recolor),
       sel.items.some((i) => i.t === 'stroke' && i.tool === 'pen') && iconButton('wand', 'Mejorar letra', () => {
-        const chosen = sel.items.map((i) => (i.t === 'stroke' && i.tool === 'pen' ? { ...i, points: smooth(i.points) } : i));
-        const changes = tidy(chosen.filter((i) => i.t === 'stroke' && i.tool === 'pen'), { spacing: ruleFor(ed.page) });
-        replaceSelected(chosen.map((i) => changes.get(i) || i));
+        const changes = improved(sel.items.filter((i) => i.t === 'stroke' && i.tool === 'pen'), {});
+        replaceSelected(sel.items.map((i) => changes.get(i) || i));
       }),
+      iconButton('star', 'Guardar en elementos', () => saveElement(sel.items)),
       iconButton('front', 'Traer al frente', () => {
         const set = new Set(sel.items);
         app.commit([...ed.page.items.filter((i) => !set.has(i)), ...sel.items]);
@@ -479,7 +572,7 @@ export function createTools(ed, app) {
     } else showSelectionBar();
   }
 
-  const textAt = (pt, type) => [...ed.page.items].reverse().find((i) => {
+  const textAt = (pt, type) => visibleItems(ed.page).reverse().find((i) => {
     if (i.t !== type) return false;
     const b = bbox(i);
     return pt[0] >= b.x && pt[0] <= b.x + b.w && pt[1] >= b.y && pt[1] <= b.y + Math.max(b.h, i.size);
@@ -498,7 +591,7 @@ export function createTools(ed, app) {
   /* ----- Cinta ----- */
 
   function toggleTape(pt) {
-    const tape = [...ed.page.items].reverse().find((i) => i.t === 'tape' && distToSegment(pt[0], pt[1], [i.x1, i.y1], [i.x2, i.y2]) <= i.size / 2);
+    const tape = visibleItems(ed.page).reverse().find((i) => i.t === 'tape' && distToSegment(pt[0], pt[1], [i.x1, i.y1], [i.x2, i.y2]) <= i.size / 2);
     if (!tape) return false;
     // Mostrar u ocultar no cuenta como cambio deshacible.
     ed.page.items = ed.page.items.map((i) => (i === tape ? { ...tape, open: !tape.open } : i));
@@ -659,6 +752,7 @@ export function createTools(ed, app) {
     if (action) {
       ed.action = Object.assign(action, { id: e.pointerId, type: e.pointerType, at: [e.clientX, e.clientY] });
       ed.hover = null;
+      db.defer();
       if (e.pointerType === 'pen') {
         const [sx, sy] = screen(e);
         press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { press = null; cancelAction(); openWheel(sx, sy); }, 550) };
@@ -674,13 +768,20 @@ export function createTools(ed, app) {
       a.at = [e.clientX, e.clientY];
       const events = e.getCoalescedEvents?.() || [];
       for (const ev of events.length ? events : [e]) a.move(toPoint(ev));
-      a.predict?.((e.getPredictedEvents?.() || []).map(toPoint));
+      let next = e.getPredictedEvents?.() || [];
+      const before = a.last;
+      a.last = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+      if (!next.length && e.pointerType === 'pen' && before && e.timeStamp > before.t) {
+        const dx = e.clientX - before.x, dy = e.clientY - before.y;
+        const k = Math.min(12 / (e.timeStamp - before.t), 10 / (Math.hypot(dx, dy) || 1));
+        next = [{ clientX: e.clientX + dx * k, clientY: e.clientY + dy * k, pointerType: 'pen', pressure: e.pressure }];
+      }
+      a.predict?.(next.map(toPoint));
       app.drawNow(); // sin esperar al siguiente fotograma
     } else if (touches.has(e.pointerId)) moveTouch(e);
     else if (e.pointerType === 'pen' && !a) {
       // Lápiz flotando sobre la pantalla (iPad compatibles).
-      if (pending.length) waitToTidy();
-      if (!e.buttons) { ed.hover = toPoint(e); app.schedule(); }
+      if (!e.buttons) { ed.hover = toPoint(e); app.drawNow(); }
     }
   });
   stage.addEventListener('pointerleave', () => { if (ed.hover) { ed.hover = null; app.schedule(); } });
@@ -728,14 +829,7 @@ export function createTools(ed, app) {
     },
     drawOverlay(ctx) {
       ed.action?.draw(ctx);
-      if (ed.hover && ['pen', 'highlighter', 'eraser'].includes(settings.tool)) {
-        const o = settings[settings.tool];
-        ctx.beginPath();
-        ctx.arc(ed.hover[0], ed.hover[1], settings.tool === 'eraser' ? o.size : o.size / 2 + 1, 0, Math.PI * 2);
-        ctx.strokeStyle = '#7a4df0';
-        ctx.lineWidth = 1.5 / ed.view.scale;
-        ctx.stroke();
-      }
+      if (ed.hover && !ed.action) drawTip(ctx, ed.hover);
       const sel = ed.selection;
       if (sel && !sel.editing) {
         if (sel.hidden) sel.live.forEach((i) => drawItem(ctx, i, ed.page));

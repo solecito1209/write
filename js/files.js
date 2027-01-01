@@ -2,20 +2,23 @@
 import * as db from './db.js';
 import { pageCanvas, openPdf } from './render.js';
 import { el, modal, toast } from './ui.js';
+import { loadLetters } from './myletters.js';
 
 const safeName = (s) => (s || 'cuaderno').replace(/[\\/:*?"<>|]/g, '-');
 
-/** Muestra el archivo listo: compartir exige un toque reciente en iPadOS. */
+/** Muestra el archivo listo: compartir exige un toque reciente en iPadOS. Devuelve si se guardó o compartió. */
 export async function deliver(blob, name) {
   const file = new File([blob], name, { type: blob.type });
   const canShare = navigator.canShare?.({ files: [file] });
   const url = URL.createObjectURL(blob);
+  let saved = false;
   const body = el('div', { class: 'stack' },
     el('p', {}, `${name} · ${(blob.size / 1048576).toFixed(1)} MB`),
-    canShare && el('button', { class: 'btn primary', onclick: () => navigator.share({ files: [file] }).catch(() => {}) }, 'Compartir o guardar en Archivos'),
-    el('a', { class: 'btn', href: url, download: name }, 'Descargar'));
+    canShare && el('button', { class: 'btn primary', onclick: () => navigator.share({ files: [file] }).then(() => { saved = true; }, () => {}) }, 'Compartir o guardar en Archivos'),
+    el('a', { class: 'btn', href: url, download: name, onclick: () => { saved = true; } }, 'Descargar'));
   await modal({ title: 'Archivo listo', body });
   URL.revokeObjectURL(url);
+  return saved;
 }
 
 export const exportPng = async (nb, page, index) => {
@@ -59,7 +62,7 @@ async function buildPdf(pages) {
 }
 
 export async function exportPdf(nb, pages) {
-  const note = toast(`Creando PDF de ${pages.length} hojas…`, 'Ocultar', () => {});
+  const note = toast(`Creando PDF de ${pages.length} hojas…`, 'Ocultar', () => {}, true);
   try {
     const blob = await buildPdf(pages);
     note.remove();
@@ -99,11 +102,11 @@ const toDataUrl = (blob) => new Promise((resolve, reject) => {
 
 export async function backup() {
   await db.flush();
-  const [folders, notebooks, pages, assets] = await Promise.all(['folders', 'notebooks', 'pages', 'assets'].map(db.all));
+  const [folders, notebooks, pages, assets, kit] = await Promise.all(['folders', 'notebooks', 'pages', 'assets', 'kit'].map(db.all));
   const packed = [];
   for (const a of assets) packed.push({ id: a.id, data: await toDataUrl(a.blob) });
-  const json = JSON.stringify({ app: 'apuntes', version: 2, folders, notebooks, pages, assets: packed });
-  await deliver(new Blob([json], { type: 'application/json' }), `apuntes-${new Date().toISOString().slice(0, 10)}.json`);
+  const json = JSON.stringify({ app: 'apuntes', version: 2, folders, notebooks, pages, kit, assets: packed });
+  return deliver(new Blob([json], { type: 'application/json' }), `apuntes-${new Date().toISOString().slice(0, 10)}.json`);
 }
 
 const list = (v) => Array.isArray(v) && v.every((x) => x && typeof x.id === 'string');
@@ -121,7 +124,8 @@ export async function restore(file) {
     || !data.pages.every((p) => Array.isArray(p.items))) throw new Error('la copia está dañada');
 
   const have = async (store) => new Set((await db.all(store)).map((x) => x.id));
-  const [folders, assets] = await Promise.all(['folders', 'assets'].map(have));
+  const [folders, assets, kit] = await Promise.all(['folders', 'assets', 'kit'].map(have));
+  const newKit = list(data.kit) ? data.kit.filter((k) => !kit.has(k.id)) : [];
   const local = await db.all('notebooks');
   const newBooks = [];
   const wanted = new Set();
@@ -148,6 +152,8 @@ export async function restore(file) {
     notebooks: newBooks,
     pages: pages.filter((p) => wanted.has(p.id)),
     assets: newAssets,
+    kit: newKit,
   } });
+  if (newKit.length) await loadLetters();
   return newBooks.length;
 }

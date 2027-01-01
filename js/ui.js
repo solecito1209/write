@@ -41,6 +41,13 @@ const P = {
   wand: '<path d="M4 20L15 9M14 6l4 4M19 2v4M17 4h4M7 3v3M5.500 4.500h3M20 13v3M18.500 14.500h3"/>',
   eye: '<path d="M2 12s3.500-7 10-7 10 7 10 7-3.500 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5 9-5zM3 12.500l9 5 9-5M3 17l9 5 9-5"/>',
+  tag: '<path d="M3 4h8l10 10-7 7L4 11l-1-7z"/><circle cx="8" cy="8.500" r="1.300"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.500 6h.01M3.500 12h.01M3.500 18h.01"/>',
+  check: '<path d="M4 12.500l5 5L20 6.500"/>',
+  cards: '<rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 4h12a2 2 0 012 2v10"/>',
+  letter: '<path d="M4 19L9.500 5h1L16 19M6 14h8M19 12v7M17 15.500h4"/>',
+  hide: '<path d="M4 4l16 16M9.500 5.500A10 10 0 0112 5c6.500 0 10 7 10 7a17 17 0 01-3 3.700M6 7.500A17 17 0 002 12s3.500 7 10 7c1.500 0 2.900-.4 4-.9"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
 
@@ -105,6 +112,22 @@ export const confirmAction = async (title, message, label = 'Eliminar') => Boole
   actions: [{ label: 'Cancelar', value: false }, { label, value: true, kind: 'danger' }],
 }));
 
+/** Panel flotante bajo un botón; `render(refresh)` devuelve su contenido. */
+export function popover(anchor, render) {
+  document.querySelector('.menu-layer')?.remove();
+  const layer = el('div', { class: 'menu-layer' });
+  const box = el('div', { class: 'menu panel' });
+  const refresh = () => box.replaceChildren(...render(refresh));
+  refresh();
+  layer.onpointerdown = (e) => { if (e.target === layer) layer.remove(); };
+  layer.append(box);
+  const a = anchor.getBoundingClientRect();
+  document.body.append(layer);
+  const b = box.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, a.left + a.width / 2 - b.width / 2)) + 'px';
+  box.style.top = (a.bottom + b.height + 8 < innerHeight ? a.bottom + 6 : Math.max(8, a.top - b.height - 6)) + 'px';
+}
+
 /** Menú flotante junto a un botón. items: [{label, icon, run, danger}] */
 export function menu(anchor, items) {
   document.querySelector('.menu-layer')?.remove();
@@ -138,12 +161,43 @@ export function spacingControl(getPage, onChange, drawPaper, initial) {
   return { draw, value: () => +range.value, node: el('div', { class: 'spacing' }, label, range, canvas) };
 }
 
-export function toast(message, actionLabel, action) {
+/** Galería de plantillas de hoja, dibujadas con el papel elegido. */
+export function templatePicker(templates, getPaper, value, onChange, drawPaper) {
+  const node = el('div', { class: 'template-grid' });
+  const draw = () => node.replaceChildren(...Object.entries(templates).map(([key, label]) => {
+    const canvas = el('canvas', { width: 150, height: 190 });
+    const ctx = canvas.getContext('2d');
+    ctx.scale(0.25, 0.25);
+    ctx.lineWidth = 3;
+    drawPaper(ctx, { w: 600, h: 760, template: key, paperColor: getPaper(), bold: true });
+    return el('button', { class: 'template-option' + (key === value ? ' active' : ''), 'aria-pressed': String(key === value), onclick: () => { value = key; onChange(key); draw(); } }, canvas, el('small', {}, label));
+  }));
+  draw();
+  return { node, draw };
+}
+
+/** Fila con interruptor. */
+export function switchRow(label, hint, value, onChange) {
+  const input = el('input', { type: 'checkbox', role: 'switch' });
+  input.checked = value;
+  input.onchange = () => onChange(input.checked);
+  return el('label', { class: 'toggle' }, el('div', {}, el('strong', {}, label), el('small', {}, hint)), input);
+}
+export const group = (title, ...children) => el('section', { class: 'group-box' }, el('h4', {}, title), el('div', { class: 'box' }, children));
+export const shortcuts = (rows) => el('dl', { class: 'shortcuts' }, rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+
+addEventListener('keydown', (e) => {
+  const layer = e.key === 'Escape' && document.querySelector('.menu-layer');
+  if (layer) { e.preventDefault(); layer.remove(); }
+});
+
+/** Aviso breve. Con `sticky` se queda hasta que termine la tarea. */
+export function toast(message, actionLabel, action, sticky = false) {
   document.querySelector('.toast')?.remove();
   const node = el('div', { class: 'toast', role: 'status' }, el('span', {}, message),
     actionLabel && el('button', { onclick: () => { node.remove(); action(); } }, actionLabel));
   document.body.append(node);
-  if (!actionLabel) setTimeout(() => node.remove(), 3500);
+  if (!sticky) setTimeout(() => node.remove(), actionLabel ? 6000 : 3500);
   return node;
 }
 

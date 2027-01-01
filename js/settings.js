@@ -13,9 +13,12 @@ const defaults = {
   finger: true,
   penSeen: false,
   snap: true,
-  handwriting: { smooth: true, align: true, delay: 4000 },
+  handwriting: { smooth: true, align: true, wait: 1500 },
+  quick: { ink: ['#1c1c1e', '#0a5bd3', '#d12f2f'], highlighter: ['#ffd60a', '#5ee06b', '#5ac8fa'] },
   autoUpdate: true,
   sort: 'recent',
+  view: 'grid',
+  tabs: [],
 };
 
 let stored = {};

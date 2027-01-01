@@ -2,6 +2,12 @@
 
 App web para tomar apuntes en iPad. Sin servidor: todo se guarda en el dispositivo.
 
+## Qué hace
+
+Cuadernos, carpetas, etiquetas y pestañas; índice, marcadores y 13 tipos de hoja; capas, elementos, tarjetas de estudio,
+audio sincronizado, importar y exportar PDF. La corrección de letra (`js/handwriting.js`) compara cada trazo con tu propia
+letra (`js/myletters.js`) y también puede escribir texto con ella. No reconoce ni lee lo escrito a mano.
+
 ## Probar en el PC
 
     python -m http.server 8123

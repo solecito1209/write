@@ -1,6 +1,6 @@
 // Pantalla principal: carpetas, cuadernos, favoritos y papelera.
 import * as db from './db.js';
-import { el, icon, iconButton, menu, modal, ask, confirmAction, toast, pickFile, spacingControl } from './ui.js';
+import { el, icon, iconButton, menu, modal, ask, confirmAction, toast, pickFile, spacingControl, switchRow, group, shortcuts, templatePicker } from './ui.js';
 import { TEMPLATES, INK, drawPaper, spacingOf, pageCanvas } from './render.js';
 import { settings, saveSettings } from './settings.js';
 import { importPdf, backup, restore } from './files.js';
@@ -22,11 +22,13 @@ const COVER_STYLES = {
 const PAPER_LABELS = { white: 'Blancas', black: 'Negras', cream: 'Crema' };
 
 let root, openNotebook;
-let section = { type: 'all' }; // all | recent | favorites | trash | folder
+let section = { type: 'all' }; // all | recent | favorites | trash | folder | tag
+let picked = null; // selección múltiple: Map id -> [almacén, objeto]
 let query = '';
 let folders = [];
 let books = [];
 let renderId = 0;
+let typed = new Map(); // id de cuaderno -> texto de sus hojas
 let lastSection = null;
 
 export function initLobby(node, onOpen) {
@@ -36,8 +38,19 @@ export function initLobby(node, onOpen) {
 
 export async function showLobby() {
   [folders, books] = await Promise.all([db.all('folders'), db.all('notebooks')]);
+  typed = new Map();
+  if (query.trim()) await indexText();
   if (section.type === 'folder' && !folders.some((f) => f.id === section.id && !f.trashed)) section = { type: 'all' };
   render();
+}
+
+async function indexText() {
+  const map = new Map();
+  for (const p of await db.all('pages')) {
+    const text = p.items.filter((i) => i.t === 'text' || i.t === 'sticky').map((i) => i.text).join(' ');
+    if (text) map.set(p.nbId, (map.get(p.nbId) || '') + ' ' + text.toLocaleLowerCase('es'));
+  }
+  typed = map;
 }
 
 const currentFolder = () => (section.type === 'folder' ? section.id : null);
@@ -51,6 +64,8 @@ function navItem(type, ic, label) {
   }, el('span', { html: icon(ic) }), label);
 }
 
+const allTags = () => [...new Set(books.filter(alive).flatMap((n) => n.tags || []))].sort((a, b) => a.localeCompare(b, 'es'));
+
 function folderTree(parentId = null, depth = 0) {
   return folders.filter((f) => alive(f) && f.parentId === parentId).sort(byName).flatMap((f) => [
     el('button', {
@@ -62,10 +77,11 @@ function folderTree(parentId = null, depth = 0) {
 }
 
 function render() {
+  if (section.type === 'trash') picked = null;
   const title = { all: 'Mis apuntes', recent: 'Recientes', favorites: 'Favoritos', trash: 'Papelera' }[section.type]
-    || folders.find((f) => f.id === section.id)?.name;
-  const search = el('input', { class: 'search', type: 'search', placeholder: 'Buscar cuadernos y carpetas', value: query, 'aria-label': 'Buscar' });
-  search.oninput = () => { query = search.value; renderGrid(); };
+    || section.tag || folders.find((f) => f.id === section.id)?.name;
+  const search = el('input', { class: 'search', type: 'search', placeholder: 'Buscar por nombre o texto escrito', value: query, 'aria-label': 'Buscar' });
+  search.oninput = async () => { query = search.value; if (query.trim() && !typed.size) await indexText(); renderGrid(); };
   const folder = folders.find((f) => f.id === currentFolder());
 
   root.replaceChildren(
@@ -77,6 +93,10 @@ function render() {
       navItem('trash', 'trash', 'Papelera'),
       el('h3', {}, 'Carpetas'),
       el('div', { class: 'tree' }, folderTree()),
+      allTags().length > 0 && el('h3', {}, 'Etiquetas'),
+      allTags().length > 0 && el('div', { class: 'tags' }, allTags().map((t) => el('button', {
+        class: 'tag' + (section.tag === t ? ' active' : ''), onclick: () => { section = { type: 'tag', id: '#' + t, tag: t }; query = ''; render(); },
+      }, t))),
       el('button', { class: 'nav', onclick: settingsDialog }, el('span', { html: icon('gear') }), 'Ajustes')),
     el('section', { class: 'content' },
       el('header', {},
@@ -92,27 +112,72 @@ function render() {
       section.type === 'all' && hero(),
       el('div', { class: 'toolbar-row' },
         search,
-        el('button', {
-          class: 'btn', onclick: () => { settings.sort = settings.sort === 'recent' ? 'name' : 'recent'; saveSettings(); render(); },
-        }, settings.sort === 'recent' ? 'Orden: fecha' : 'Orden: nombre')),
+        iconButton(settings.view === 'list' ? 'list' : 'pages', 'Orden y vista', (e) => viewMenu(e.currentTarget), 'boxed')),
       el('div', { class: 'chips only-narrow' },
         navItem('all', 'all', 'Todo'), navItem('recent', 'clock', 'Recientes'),
-        navItem('favorites', 'star', 'Favoritos'), navItem('trash', 'trash', 'Papelera')),
-      el('div', { class: 'grid' + (lastSection !== (section.id || section.type) ? ' enter' : '') })));
+        navItem('favorites', 'star', 'Favoritos'), navItem('trash', 'trash', 'Papelera'),
+        allTags().map((t) => el('button', { class: 'nav' + (section.tag === t ? ' active' : ''), onclick: () => { section = { type: 'tag', id: '#' + t, tag: t }; query = ''; render(); } }, el('span', { html: icon('tag') }), t))),
+      picked && pickBar(),
+      el('div', { class: 'grid' + (settings.view === 'list' ? ' list' : '') + (lastSection !== (section.id || section.type) ? ' enter' : '') })));
   lastSection = section.id || section.type;
   renderGrid();
 }
 
+/* Arriba del todo, la última hoja escrita: un toque y se sigue donde se quedó. */
 function hero() {
+  const last = books.filter(alive).sort((a, b) => b.updated - a.updated)[0];
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
-  const tile = (cls, ic, label, run) => el('button', { class: 'tile ' + cls, onclick: run }, el('span', { html: icon(ic) }), label);
-  return el('div', { class: 'hero' },
-    el('p', {}, `${greeting} ✨ ¿Qué vas a escribir hoy?`),
-    el('div', { class: 'tiles' },
-      tile('t1', 'book', 'Cuaderno', newNotebook),
-      tile('t2', 'folder', 'Carpeta', newFolder),
-      tile('t3', 'upload', 'Importar PDF', addPdf)));
+  const quick = (cls, ic, label, run) => el('button', { class: 'quick ' + cls, onclick: run }, el('span', { html: icon(ic) }), label);
+  const actions = el('div', { class: 'quicks' },
+    quick('t1', 'book', 'Cuaderno', newNotebook),
+    quick('t2', 'folder', 'Carpeta', newFolder),
+    quick('t3', 'upload', 'Importar PDF', addPdf));
+  if (!last) {
+    return el('div', { class: 'hero first' },
+      el('div', { class: 'hero-text' },
+        el('h3', {}, 'Tu primer cuaderno te espera'),
+        el('p', {}, 'Elige la tapa y las hojas, y empieza a escribir.'),
+        actions));
+  }
+  const sheet = el('button', { class: 'hero-sheet', 'aria-label': 'Abrir ' + last.title, onclick: () => openNotebook(last.id) });
+  db.get('pages', last.pageIds[last.lastPage || 0] || last.pageIds[0]).then(async (page) => {
+    if (page) sheet.append(await pageCanvas(page, 420));
+  });
+  return el('div', { class: 'hero', style: `--nb:${last.cover.color}` },
+    el('div', { class: 'hero-text' },
+      el('p', {}, greeting + '. Sigue donde quedaste:'),
+      el('h3', {}, last.title),
+      el('button', { class: 'btn go', onclick: () => openNotebook(last.id) }, el('span', { html: icon('pen') }), 'Seguir escribiendo'),
+      actions),
+    sheet);
+}
+
+function viewMenu(anchor) {
+  const set = (key, value) => () => { settings[key] = value; saveSettings(); render(); };
+  const mark = (on, ic) => (on ? 'check' : ic);
+  menu(anchor, [
+    { icon: mark(settings.sort === 'recent', 'clock'), label: 'Ordenar por fecha', run: set('sort', 'recent') },
+    { icon: mark(settings.sort === 'name', 'text'), label: 'Ordenar por nombre', run: set('sort', 'name') },
+    { icon: mark(settings.view === 'grid', 'pages'), label: 'Ver portadas', run: set('view', 'grid') },
+    { icon: mark(settings.view === 'list', 'list'), label: 'Ver como lista', run: set('view', 'list') },
+    section.type !== 'trash' && { icon: 'check', label: 'Seleccionar varios', run: () => { picked = new Map(); render(); } },
+  ]);
+}
+
+function pickBar() {
+  const end = () => { picked = null; render(); };
+  const act = (run) => async () => { const list = [...picked.values()]; if (list.length && await run(list) !== false) end(); };
+  return el('div', { class: 'pick-bar' },
+    el('strong', {}, picked.size === 1 ? '1 seleccionado' : `${picked.size} seleccionados`),
+    el('button', { class: 'btn', disabled: !picked.size, onclick: act(moveMany) }, 'Mover'),
+    el('button', { class: 'btn danger', disabled: !picked.size, onclick: act(trashMany) }, 'Papelera'),
+    el('button', { class: 'btn', onclick: end }, 'Cancelar'));
+}
+function pick(store, item) {
+  if (!picked.delete(item.id)) picked.set(item.id, [store, item]);
+  root.querySelector(`.grid [data-id="${CSS.escape(item.id)}"]`).classList.toggle('picked', picked.has(item.id));
+  root.querySelector('.pick-bar').replaceWith(pickBar());
 }
 
 function visible() {
@@ -123,9 +188,11 @@ function visible() {
     ns = books.filter((n) => n.trashed);
   } else if (q) {
     fs = folders.filter((f) => alive(f) && f.name.toLocaleLowerCase('es').includes(q));
-    ns = books.filter((n) => alive(n) && n.title.toLocaleLowerCase('es').includes(q));
+    ns = books.filter((n) => alive(n) && (n.title.toLocaleLowerCase('es').includes(q) || n.tags?.some((t) => t.toLocaleLowerCase('es').includes(q)) || typed.get(n.id)?.includes(q)));
   } else if (section.type === 'recent') {
     ns = books.filter(alive).sort((a, b) => b.updated - a.updated).slice(0, 20);
+  } else if (section.type === 'tag') {
+    ns = books.filter((n) => alive(n) && n.tags?.includes(section.tag));
   } else if (section.type === 'favorites') {
     ns = books.filter((n) => alive(n) && n.favorite);
   } else {
@@ -144,7 +211,8 @@ async function renderGrid() {
   cards.forEach((c, i) => c.style.setProperty('--i', Math.min(i, 14)));
   if (!cards.length) {
     cards.push(el('div', { class: 'empty' }, el('span', { html: icon(section.type === 'trash' ? 'trash' : 'book') }),
-      el('p', {}, query ? 'Sin resultados.' : section.type === 'trash' ? 'La papelera está vacía.' : 'Aún no hay nada aquí. Toca «Nuevo» para empezar.')));
+      el('p', {}, query ? `Nada coincide con «${query}».` : { trash: 'La papelera está vacía.', favorites: 'Marca un cuaderno con ⋯ y «Añadir a favoritos» para tenerlo aquí.', recent: 'Aquí verás los últimos cuadernos que abras.' }[section.type] || 'Aún no hay nada aquí.'),
+      !query && ['all', 'folder'].includes(section.type) && el('button', { class: 'btn primary', onclick: newNotebook }, 'Crear un cuaderno')));
   }
   grid.replaceChildren(...cards);
   // Miniatura de la primera hoja en las portadas importadas de PDF.
@@ -160,15 +228,16 @@ const date = (t) => new Date(t).toLocaleDateString('es', { day: 'numeric', month
 
 function folderCard(f) {
   const count = books.filter((n) => alive(n) && n.folderId === f.id).length + folders.filter((x) => alive(x) && x.parentId === f.id).length;
-  return el('div', { class: 'card folder', 'data-id': f.id },
+  return el('div', { class: 'card folder' + (picked?.has(f.id) ? ' picked' : ''), 'data-id': f.id },
     el('button', {
       class: 'open', onclick: (e) => {
+        if (picked) return pick('folders', f);
         if (f.trashed) return itemMenu(e.currentTarget, 'folders', f);
         section = { type: 'folder', id: f.id }; query = ''; render();
       },
-    }, el('div', { class: 'folder-art', style: `--c:${f.color}` }, el('span', {}, String(count)))),
+    }, el('div', { class: 'folder-art' + (count ? ' full' : ''), style: `--c:${f.color}` })),
     el('div', { class: 'meta' },
-      el('div', {}, el('strong', {}, f.name), el('small', {}, 'Carpeta')),
+      el('div', {}, el('strong', {}, f.name), el('small', {}, count ? `${count} ${count === 1 ? 'elemento' : 'elementos'}` : 'Vacía')),
       iconButton('more', 'Opciones', (e) => itemMenu(e.currentTarget, 'folders', f))));
 }
 
@@ -182,8 +251,8 @@ function coverNode(cover, title) {
 }
 
 function bookCard(n) {
-  return el('div', { class: 'card', 'data-id': n.id },
-    el('button', { class: 'open', onclick: (e) => (n.trashed ? itemMenu(e.currentTarget, 'notebooks', n) : openNotebook(n.id)) },
+  return el('div', { class: 'card' + (picked?.has(n.id) ? ' picked' : ''), 'data-id': n.id },
+    el('button', { class: 'open', onclick: (e) => (picked ? pick('notebooks', n) : n.trashed ? itemMenu(e.currentTarget, 'notebooks', n) : openNotebook(n.id)) },
       coverNode(n.cover, n.title), n.favorite && el('i', { class: 'fav', html: icon('star') })),
     el('div', { class: 'meta' },
       el('div', {}, el('strong', {}, n.title), el('small', {}, `${n.pageIds.length} ${n.pageIds.length === 1 ? 'hoja' : 'hojas'} · ${date(n.updated)}`)),
@@ -209,6 +278,13 @@ function itemMenu(anchor, store, item) {
     } },
     isBook && { icon: 'star', label: item.favorite ? 'Quitar de favoritos' : 'Añadir a favoritos', run: () => { item.favorite = !item.favorite; db.put(store, item).then(render); } },
     { icon: 'palette', label: isBook ? 'Cambiar portada' : 'Cambiar color', run: () => (isBook ? coverDialog(item) : colorDialog(item)) },
+    isBook && { icon: 'tag', label: 'Etiquetas', run: async () => {
+      const text = await ask('Etiquetas', (item.tags || []).join(', '), 'Separadas por comas');
+      if (text === null) return;
+      item.tags = [...new Set(text.split(',').map((t) => t.trim()).filter(Boolean))];
+      if (section.type === 'tag' && !allTags().includes(section.tag)) section = { type: 'all' };
+      save(store, item);
+    } },
     { icon: 'folder', label: 'Mover a…', run: () => moveDialog(store, item) },
     isBook && { icon: 'copy', label: 'Duplicar', run: () => duplicate(item) },
     { icon: 'trash', label: 'Mover a la papelera', danger: true, run: () => trash(store, item) },
@@ -235,24 +311,27 @@ async function restoreFromTrash(store, item) {
 
 const descendants = (id) => folders.filter((f) => f.parentId === id).flatMap((f) => [f, ...descendants(f.id)]);
 
-async function trash(store, item) {
+const trash = (store, item) => trashMany([[store, item]]);
+async function trashMany(list) {
   const now = Date.now();
-  const puts = { [store]: [item] };
-  item.trashed = now;
-  if (store === 'folders') {
+  const puts = { folders: new Set(), notebooks: new Set() };
+  for (const [store, item] of list) {
+    puts[store].add(item);
+    if (store !== 'folders') continue;
     // El contenido de la carpeta va a la papelera junto con ella.
     const inner = descendants(item.id).filter(alive);
     const ids = new Set([item.id, ...inner.map((f) => f.id)]);
-    const innerBooks = books.filter((n) => alive(n) && ids.has(n.folderId));
-    [...inner, ...innerBooks].forEach((x) => { x.trashed = now; });
-    puts.folders = [item, ...inner];
-    puts.notebooks = innerBooks;
+    inner.forEach((f) => puts.folders.add(f));
+    books.filter((n) => alive(n) && ids.has(n.folderId)).forEach((n) => puts.notebooks.add(n));
   }
-  await db.batch({ put: puts });
+  const put = { folders: [...puts.folders], notebooks: [...puts.notebooks] };
+  const all = [...put.folders, ...put.notebooks];
+  all.forEach((x) => { x.trashed = now; });
+  await db.batch({ put });
   render();
   toast('Movido a la papelera', 'Deshacer', async () => {
-    Object.values(puts).flat().forEach((x) => { x.trashed = 0; });
-    await db.batch({ put: puts });
+    all.forEach((x) => { x.trashed = 0; });
+    await db.batch({ put });
     showLobby();
   });
 }
@@ -357,15 +436,27 @@ async function coverDialog(nb) {
   if (ok) { nb.cover = cover; save('notebooks', nb); }
 }
 
-async function moveDialog(store, item) {
-  const blocked = new Set(store === 'folders' ? [item.id, ...descendants(item.id).map((f) => f.id)] : []);
-  const key = store === 'folders' ? 'parentId' : 'folderId';
-  const options = [el('option', { value: '' }, 'Mis apuntes (raíz)'),
-    ...folders.filter((f) => alive(f) && !blocked.has(f.id)).sort(byName).map((f) => el('option', { value: f.id }, f.name))];
-  const select = el('select', { class: 'field', 'aria-label': 'Carpeta de destino' }, options);
-  select.value = item[key] || '';
-  const ok = await modal({ title: 'Mover a', body: select, actions: [{ label: 'Mover', value: true, kind: 'primary' }] });
-  if (ok) { item[key] = select.value || null; save(store, item); }
+const moveDialog = (store, item) => moveMany([[store, item]]);
+/** Devuelve false si se cancela. */
+async function moveMany(list) {
+  const moving = list.filter(([store]) => store === 'folders').map(([, f]) => f.id);
+  const blocked = new Set(moving.flatMap((id) => [id, ...descendants(id).map((f) => f.id)]));
+  const choose = (id) => body.closest('dialog').close_({ id });
+  const row = (id, name, color, depth) => el('button', { class: 'nav', style: `padding-left:${12 + depth * 18}px`, onclick: () => choose(id) },
+    el('span', { html: icon(id ? 'folder' : 'all'), style: `color:${color}` }), name);
+  const tree = (parentId, depth) => folders.filter((f) => alive(f) && f.parentId === parentId && !blocked.has(f.id)).sort(byName)
+    .flatMap((f) => [row(f.id, f.name, f.color, depth), ...tree(f.id, depth + 1)]);
+  const body = el('div', {}, row(null, 'Mis apuntes', 'var(--accent)', 0), tree(null, 1));
+  const target = await modal({ title: list.length === 1 ? 'Mover a' : `Mover ${list.length} elementos a`, body });
+  if (!target) return false;
+  const put = { folders: [], notebooks: [] };
+  for (const [store, item] of list) {
+    item[store === 'folders' ? 'parentId' : 'folderId'] = target.id;
+    put[store].push(item);
+  }
+  await db.batch({ put });
+  render();
+  toast('Movido');
 }
 
 function newMenu(anchor) {
@@ -387,13 +478,14 @@ async function newFolder() {
 async function addPdf() {
   const file = await pickFile('application/pdf,.pdf');
   if (!file) return;
-  const note = toast('Importando PDF…', 'Ocultar', () => {});
+  const note = toast('Importando PDF…', 'Ocultar', () => {}, true);
   try {
     const nb = await importPdf(file, currentFolder());
     note.remove();
     openNotebook(nb.id);
   } catch (err) {
     console.error(err);
+    note.remove();
     toast('No se pudo importar el PDF. Puede estar dañado o protegido con contraseña.');
   }
 }
@@ -403,19 +495,17 @@ async function newNotebook() {
   const cover = { color: COVER_COLORS[books.length % COVER_COLORS.length], style: 'band' };
   const picker = coverPicker(cover, () => name.value);
   name.oninput = picker.update;
-  const template = el('select', { class: 'field', 'aria-label': 'Plantilla' }, Object.entries(TEMPLATES).map(([k, v]) => el('option', { value: k }, v)));
-  template.value = 'lines';
+  let template = 'lines';
   let paperColor = 'white';
   const papers = el('div', { class: 'paper-choice' });
   const drawPapers = () => papers.replaceChildren(...Object.entries(PAPER_LABELS).map(([k, label]) => el('button', {
     class: 'paper-option ' + k + (paperColor === k ? ' active' : ''), 'aria-pressed': String(paperColor === k),
-    onclick: () => { paperColor = k; drawPapers(); },
+    onclick: () => { paperColor = k; drawPapers(); sheets.draw(); gap.draw(); },
   }, el('div', {}, 'Aa'), label)));
-  const draft = () => ({ template: template.value, paperColor });
+  const draft = () => ({ template, paperColor });
   let spacing = null; // null: la separación propia de la plantilla
   const gap = spacingControl(draft, (v) => { spacing = v; }, drawPaper, spacingOf(draft()));
-  template.onchange = () => gap.draw();
-  papers.onclick = () => gap.draw();
+  const sheets = templatePicker(TEMPLATES, () => paperColor, template, (v) => { template = v; gap.draw(); }, drawPaper);
   drawPapers();
   const ok = await modal({
     title: 'Nuevo cuaderno', wide: true,
@@ -423,13 +513,13 @@ async function newNotebook() {
       name,
       el('h4', {}, '¿Hojas blancas o negras?'), papers,
       el('small', {}, 'En hojas negras escribes en blanco; en hojas claras, en negro.'),
-      el('h4', {}, 'Tipo de hoja'), template, gap.node,
+      el('h4', {}, 'Tipo de hoja'), sheets.node, gap.node,
       picker.node)),
     actions: [{ label: 'Cancelar', value: false }, { label: 'Crear', value: true, kind: 'primary' }],
   });
   if (!ok) return;
   const id = db.uid(), now = Date.now();
-  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template: template.value, paperColor, spacing, items: [] };
+  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template, paperColor, spacing, items: [] };
   // Se empieza con la tinta contraria a la hoja.
   settings.pen.color = settings.text.color = settings.shape.color = INK;
   saveSettings();
@@ -441,33 +531,46 @@ async function newNotebook() {
 }
 
 async function settingsDialog() {
-  const toggle = (label, key, hint) => {
-    const input = el('input', { type: 'checkbox' });
-    input.checked = settings[key];
-    input.onchange = () => { settings[key] = input.checked; saveSettings(); };
-    return el('label', { class: 'toggle' }, el('div', {}, el('strong', {}, label), el('small', {}, hint)), input);
-  };
+  const toggle = (label, key, hint) => switchRow(label, hint, settings[key], (v) => { settings[key] = v; saveSettings(); });
   const storage = el('small', {}, '');
   navigator.storage?.estimate?.().then(({ usage }) => { storage.textContent = `Espacio usado: ${(usage / 1048576).toFixed(1)} MB`; });
   const ver = el('small', {}, '');
   version().then((v) => { ver.textContent = 'Versión: ' + v; });
+  const copied = () => (settings.lastBackup ? 'Última copia: ' + date(settings.lastBackup) : 'Aún no has guardado ninguna copia.');
+  const lastCopy = el('small', {}, copied());
 
   await modal({
     title: 'Ajustes',
     body: el('div', { class: 'stack' },
-      toggle('Actualizaciones automáticas', 'autoUpdate', 'Instala la versión nueva al volver a esta pantalla.'),
-      toggle('Dibujar con el dedo', 'finger', 'Se desactiva al usar el Apple Pencil.'),
-      toggle('Enderezar formas', 'snap', 'Mantén el lápiz quieto al final del trazo.'),
-      el('button', { class: 'btn', onclick: () => checkForUpdate(true) }, 'Buscar actualizaciones'),
-      el('button', { class: 'btn', onclick: backup }, 'Guardar copia de seguridad'),
-      el('button', {
-        class: 'btn', onclick: async () => {
-          const file = await pickFile('.json,application/json');
-          if (!file) return;
-          try { toast(`Cuadernos restaurados: ${await restore(file)}`); showLobby(); }
-          catch (err) { toast('No se pudo restaurar: ' + err.message); }
-        },
-      }, 'Restaurar copia'),
-      storage, ver),
+      group('Escritura',
+        toggle('Dibujar con el dedo', 'finger', 'Se desactiva solo al usar el Apple Pencil.'),
+        toggle('Enderezar formas', 'snap', 'Deja el lápiz quieto al final del trazo.')),
+      group('Tus apuntes',
+        el('p', { class: 'note' }, 'Se guardan solo en este dispositivo. Haz una copia de vez en cuando.'),
+        el('button', { class: 'btn primary', onclick: async () => {
+          if (!await backup()) return;
+          settings.lastBackup = Date.now();
+          saveSettings();
+          lastCopy.textContent = copied();
+        } }, 'Guardar copia de seguridad'),
+        el('button', {
+          class: 'btn', onclick: async () => {
+            const file = await pickFile('.json,application/json');
+            if (!file) return;
+            try { toast(`Cuadernos restaurados: ${await restore(file)}`); showLobby(); }
+            catch (err) { toast('No se pudo restaurar: ' + err.message); }
+          },
+        }, 'Restaurar una copia'),
+        lastCopy, storage),
+      group('Gestos',
+        shortcuts([
+          ['Toque con 2 dedos', 'Deshacer'], ['Toque con 3 dedos', 'Rehacer'],
+          ['Doble toque con 1 dedo', 'Cambiar de herramienta'], ['Lápiz quieto un momento', 'Rueda de herramientas'],
+          ['Pellizcar', 'Acercar o alejar'], ['Deslizar de lado', 'Pasar de hoja'],
+        ])),
+      group('Aplicación',
+        toggle('Actualizaciones automáticas', 'autoUpdate', 'Instala la versión nueva al volver a esta pantalla.'),
+        el('button', { class: 'btn', onclick: () => checkForUpdate(true) }, 'Buscar actualizaciones'),
+        ver)),
   });
 }

@@ -157,4 +157,4 @@ export function tidy(strokes, { spacing = 0, top = 100 } = {}) {
 }
 
 /** Separación de renglones según la plantilla de la hoja. */
-export const ruleFor = (page) => (page.pdf ? 0 : { lines: 40, narrow: 28 }[page.template] || 0);
+export const ruleFor = (page) => (!page.pdf && ['lines', 'narrow'].includes(page.template) ? page.spacing || (page.template === 'lines' ? 40 : 28) : 0);

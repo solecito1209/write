@@ -69,7 +69,7 @@ let timer = null;
 export function saveSoon(store, value) {
   dirty.set(store + ':' + value.id, [store, value]);
   clearTimeout(timer);
-  timer = setTimeout(flush, 600);
+  timer = setTimeout(flush, 1500);
 }
 export function forget(store, id) { dirty.delete(store + ':' + id); }
 export async function flush() {

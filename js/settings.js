@@ -13,7 +13,7 @@ const defaults = {
   finger: true,
   penSeen: false,
   snap: true,
-  handwriting: { smooth: true, align: true },
+  handwriting: { smooth: true, align: true, delay: 4000 },
   autoUpdate: true,
   sort: 'recent',
 };

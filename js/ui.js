@@ -64,10 +64,21 @@ export function el(tag, props = {}, ...children) {
 export const iconButton = (name, title, onclick, cls = '') =>
   el('button', { class: 'icon-btn ' + cls, title, 'aria-label': title, html: icon(name), onclick });
 
+/** Botón con el nombre debajo del icono. */
+export const toolButton = (name, label, title, onclick, cls = '') =>
+  el('button', { class: 'icon-btn labeled ' + cls, title, 'aria-label': title, html: `<i>${icon(name)}</i><span>${label}</span>`, onclick });
+
 /** Diálogo. Devuelve el valor de la acción pulsada, o null si se cierra. */
 export function modal({ title, body, actions = [], wide = false }) {
   return new Promise((resolve) => {
-    const close = (value) => { dlg.close(); dlg.remove(); resolve(value); };
+    let closed = false;
+    const close = (value) => {
+      if (closed) return;
+      closed = true;
+      resolve(value);
+      dlg.classList.add('closing');
+      setTimeout(() => { dlg.close(); dlg.remove(); }, 170);
+    };
     const dlg = el('dialog', { class: wide ? 'wide' : '' },
       el('header', {}, el('h2', {}, title), iconButton('close', 'Cerrar', () => close(null))),
       el('div', { class: 'dialog-body' }, body),
@@ -109,6 +120,22 @@ export function menu(anchor, items) {
   const b = box.getBoundingClientRect();
   box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, a.right - b.width)) + 'px';
   box.style.top = (a.bottom + b.height + 8 < innerHeight ? a.bottom + 4 : Math.max(8, a.top - b.height - 4)) + 'px';
+}
+
+/** Control de separación de renglones con vista previa. */
+export function spacingControl(getPage, onChange, drawPaper, initial) {
+  const canvas = el('canvas', { class: 'spacing-preview', width: 600, height: 180 });
+  const range = el('input', { type: 'range', min: 24, max: 80, step: 2, value: initial, 'aria-label': 'Separación entre renglones' });
+  const label = el('small', {});
+  const draw = () => {
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(0.6, 0, 0, 0.6, 0, -30);
+    drawPaper(ctx, { ...getPage(), w: 1000, h: 1414, pdf: undefined, spacing: +range.value });
+    label.textContent = `Separación entre renglones: ${range.value}`;
+  };
+  range.oninput = () => { onChange(+range.value); draw(); };
+  draw();
+  return { draw, value: () => +range.value, node: el('div', { class: 'spacing' }, label, range, canvas) };
 }
 
 export function toast(message, actionLabel, action) {

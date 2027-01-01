@@ -6,6 +6,8 @@ export const TEMPLATES = {
   blank: 'En blanco', lines: 'Rayado', narrow: 'Rayado fino', grid: 'Cuadrícula', dots: 'Puntos',
   cornell: 'Cornell', music: 'Pentagramas', planner: 'Planificador semanal', checklist: 'Lista de tareas',
 };
+const SPACING = { lines: 40, narrow: 28, grid: 32, dots: 32, cornell: 38, checklist: 48 };
+export const spacingOf = (page) => page.spacing || SPACING[page.template] || 40;
 export const PAPERS = { white: '#ffffff', cream: '#fbf5e4', black: '#1d1e22' };
 const FONT = '-apple-system, system-ui, sans-serif';
 
@@ -95,16 +97,17 @@ export function drawPaper(ctx, page) {
   ctx.strokeStyle = line;
   ctx.fillStyle = dark ? '#575b66' : '#b3bdce';
   ctx.lineWidth = 1;
+  const gap = spacingOf(page);
   ctx.beginPath();
   const hline = (y, x1 = 0, x2 = w) => { ctx.moveTo(x1, y); ctx.lineTo(x2, y); };
   const vline = (x, y1 = 0, y2 = h) => { ctx.moveTo(x, y1); ctx.lineTo(x, y2); };
   if (template === 'lines' || template === 'narrow') {
-    for (let y = 100; y < h; y += template === 'lines' ? 40 : 28) hline(y);
+    for (let y = 100; y < h; y += gap) hline(y);
   } else if (template === 'grid') {
-    for (let y = 32; y < h; y += 32) hline(y);
-    for (let x = 32; x < w; x += 32) vline(x);
+    for (let y = gap; y < h; y += gap) hline(y);
+    for (let x = gap; x < w; x += gap) vline(x);
   } else if (template === 'cornell') {
-    for (let y = 150; y < h - 250; y += 38) hline(y, 270, w);
+    for (let y = 112 + gap; y < h - 250; y += gap) hline(y, 270, w);
     hline(112); hline(h - 250); vline(260, 112, h - 250);
   } else if (template === 'music') {
     for (let y = 120; y < h - 80; y += 110) for (let i = 0; i < 5; i++) hline(y + i * 13, 60, w - 60);
@@ -113,11 +116,11 @@ export function drawPaper(ctx, page) {
     for (let r = 0; r <= 4; r++) hline(top + r * row, 50, w - 50);
     [50, w / 2, w - 50].forEach((x) => vline(x, top, top + 4 * row));
   } else if (template === 'checklist') {
-    for (let y = 140; y < h - 40; y += 48) { hline(y, 110, w - 60); ctx.rect(62, y - 26, 24, 24); }
+    for (let y = 140; y < h - 40; y += gap) { hline(y, 110, w - 60); const box = Math.min(24, gap - 8); ctx.rect(62, y - box - 2, box, box); }
   }
   ctx.stroke();
   if (template === 'dots') {
-    for (let y = 32; y < h; y += 32) for (let x = 32; x < w; x += 32) ctx.fillRect(x - 1.2, y - 1.2, 2.4, 2.4);
+    for (let y = gap; y < h; y += gap) for (let x = gap; x < w; x += gap) ctx.fillRect(x - 1.2, y - 1.2, 2.4, 2.4);
   }
   if (template === 'planner') {
     ctx.fillStyle = dark ? '#aeb2bd' : '#6b7486';

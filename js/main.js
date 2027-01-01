@@ -10,8 +10,14 @@ let inNotebook = false;
 
 function show(editing) {
   inNotebook = editing;
+  lobby.classList.toggle('back', !editing);
   lobby.hidden = editing;
   editor.hidden = !editing;
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    (editing ? editor : lobby).animate(
+      [{ opacity: 0, transform: `scale(${editing ? 0.94 : 1.04})` }, { opacity: 1, transform: 'none' }],
+      { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
 }
 
 async function open(id) {

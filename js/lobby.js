@@ -1,7 +1,7 @@
 // Pantalla principal: carpetas, cuadernos, favoritos y papelera.
 import * as db from './db.js';
-import { el, icon, iconButton, menu, modal, ask, confirmAction, toast, pickFile } from './ui.js';
-import { TEMPLATES, INK, pageCanvas } from './render.js';
+import { el, icon, iconButton, menu, modal, ask, confirmAction, toast, pickFile, spacingControl } from './ui.js';
+import { TEMPLATES, INK, drawPaper, spacingOf, pageCanvas } from './render.js';
 import { settings, saveSettings } from './settings.js';
 import { importPdf, backup, restore } from './files.js';
 import { checkForUpdate, version } from './update.js';
@@ -27,6 +27,7 @@ let query = '';
 let folders = [];
 let books = [];
 let renderId = 0;
+let lastSection = null;
 
 export function initLobby(node, onOpen) {
   root = node;
@@ -97,7 +98,8 @@ function render() {
       el('div', { class: 'chips only-narrow' },
         navItem('all', 'all', 'Todo'), navItem('recent', 'clock', 'Recientes'),
         navItem('favorites', 'star', 'Favoritos'), navItem('trash', 'trash', 'Papelera')),
-      el('div', { class: 'grid' })));
+      el('div', { class: 'grid' + (lastSection !== (section.id || section.type) ? ' enter' : '') })));
+  lastSection = section.id || section.type;
   renderGrid();
 }
 
@@ -139,6 +141,7 @@ async function renderGrid() {
   const grid = root.querySelector('.grid');
   const { fs, ns } = visible();
   const cards = [...fs.map(folderCard), ...ns.map(bookCard)];
+  cards.forEach((c, i) => c.style.setProperty('--i', Math.min(i, 14)));
   if (!cards.length) {
     cards.push(el('div', { class: 'empty' }, el('span', { html: icon(section.type === 'trash' ? 'trash' : 'book') }),
       el('p', {}, query ? 'Sin resultados.' : section.type === 'trash' ? 'La papelera está vacía.' : 'Aún no hay nada aquí. Toca «Nuevo» para empezar.')));
@@ -408,6 +411,11 @@ async function newNotebook() {
     class: 'paper-option ' + k + (paperColor === k ? ' active' : ''), 'aria-pressed': String(paperColor === k),
     onclick: () => { paperColor = k; drawPapers(); },
   }, el('div', {}, 'Aa'), label)));
+  const draft = () => ({ template: template.value, paperColor });
+  let spacing = null; // null: la separación propia de la plantilla
+  const gap = spacingControl(draft, (v) => { spacing = v; }, drawPaper, spacingOf(draft()));
+  template.onchange = () => gap.draw();
+  papers.onclick = () => gap.draw();
   drawPapers();
   const ok = await modal({
     title: 'Nuevo cuaderno', wide: true,
@@ -415,13 +423,13 @@ async function newNotebook() {
       name,
       el('h4', {}, '¿Hojas blancas o negras?'), papers,
       el('small', {}, 'En hojas negras escribes en blanco; en hojas claras, en negro.'),
-      el('h4', {}, 'Tipo de hoja'), template,
+      el('h4', {}, 'Tipo de hoja'), template, gap.node,
       picker.node)),
     actions: [{ label: 'Cancelar', value: false }, { label: 'Crear', value: true, kind: 'primary' }],
   });
   if (!ok) return;
   const id = db.uid(), now = Date.now();
-  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template: template.value, paperColor, items: [] };
+  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template: template.value, paperColor, spacing, items: [] };
   // Se empieza con la tinta contraria a la hoja.
   settings.pen.color = settings.text.color = settings.shape.color = INK;
   saveSettings();

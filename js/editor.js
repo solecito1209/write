@@ -1,7 +1,7 @@
 // Editor de un cuaderno: vista, historial, hojas y barra de herramientas.
 import * as db from './db.js';
-import { el, icon, iconButton, menu, modal, confirmAction, toast, pickFile } from './ui.js';
-import { TEMPLATES, drawPage, pageCanvas, onAssetReady, preload } from './render.js';
+import { el, icon, iconButton, toolButton, ask, menu, modal, confirmAction, toast, pickFile, spacingControl } from './ui.js';
+import { TEMPLATES, drawPage, drawPaper, drawItem, spacingOf, pageCanvas, onAssetReady, preload } from './render.js';
 import { settings, saveSettings } from './settings.js';
 import { exportPng, exportPdf } from './files.js';
 import { createTools, TOOL_LIST, toolOptions } from './tools.js';
@@ -41,6 +41,69 @@ const setTransform = (ctx) => {
 };
 const clear = (ctx) => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height); setTransform(ctx); };
 
+/* Mientras se desplaza o se amplía se mueve una imagen de la hoja: no se redibuja cada trazo. */
+let snapshot = null, settle = null;
+function takeSnapshot() {
+  const width = Math.min(2200, Math.round(ed.page.w * ed.view.scale * (devicePixelRatio || 1)));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = Math.round(width * ed.page.h / ed.page.w);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(width / ed.page.w, width / ed.page.w);
+  drawPage(ctx, ed.page);
+  return canvas;
+}
+function moving() {
+  ed.moving = true;
+  clearTimeout(settle);
+  settle = setTimeout(() => { ed.moving = false; schedule(true); }, 180);
+}
+export function drawNow() {
+  if (!needsBase) renderLive(); else schedule();
+}
+
+/* La letra corregida fluye hasta su sitio, de izquierda a derecha. */
+const MORPH_MS = 650, STAGGER_MS = 450;
+let morph = null;
+// Reparte n puntos a lo largo del trazo para interpolar sin que la tinta «resbale».
+function resample(points, n) {
+  const at = [0];
+  for (let i = 1; i < points.length; i++) at.push(at[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+  const total = at.at(-1);
+  let j = 0;
+  return Array.from({ length: n }, (_, k) => {
+    const d = total * k / (n - 1);
+    while (j < points.length - 2 && at[j + 1] < d) j++;
+    const a = points[j], b = points[j + 1] || a;
+    const t = at[j + 1] > at[j] ? (d - at[j]) / (at[j + 1] - at[j]) : 0;
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  });
+}
+function startMorph(changes) {
+  const order = [...changes].sort((a, b) => a[0].points[0][0] - b[0].points[0][0]);
+  const pairs = order.map(([from, to], i) => {
+    const n = Math.max(2, from.points.length, to.points.length);
+    return { to, a: resample(from.points, n), b: resample(to.points, n), delay: STAGGER_MS * i / Math.max(1, order.length - 1) };
+  });
+  morph = { pairs, page: ed.page.id, start: performance.now() };
+  schedule(true);
+}
+function drawMorph(ctx) {
+  const elapsed = performance.now() - morph.start;
+  for (const { to, a, b, delay } of morph.pairs) {
+    const t = Math.max(0, Math.min(1, (elapsed - delay) / MORPH_MS));
+    const k = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+    drawItem(ctx, { ...to, points: a.map((p, i) => [p[0] + (b[i][0] - p[0]) * k, p[1] + (b[i][1] - p[1]) * k, p[2] + (b[i][2] - p[2]) * k]) }, ed.page);
+  }
+  if (elapsed < MORPH_MS + STAGGER_MS && morph.page === ed.page.id) schedule();
+  else { morph = null; schedule(true); }
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const animate = (node, frames, duration = 260) => {
+  if (!reduceMotion.matches) node.animate(frames, { duration, easing: 'cubic-bezier(.2,.8,.2,1)' });
+};
+
 function renderBase() {
   clear(bctx);
   const { scale } = ed.view;
@@ -50,11 +113,20 @@ function renderBase() {
   bctx.fillStyle = '#fff';
   bctx.fillRect(0, 0, ed.page.w, ed.page.h);
   bctx.restore();
-  drawPage(bctx, ed.page, { hidden: ed.action?.hidden || ed.selection?.hidden, alphaOf: audio.alphaOf(scale) });
+  if (ed.moving && !ed.action && !ed.selection) {
+    snapshot ||= takeSnapshot();
+    bctx.drawImage(snapshot, 0, 0, ed.page.w, ed.page.h);
+    return;
+  }
+  snapshot = null;
+  let hidden = ed.action?.hidden || ed.selection?.hidden;
+  if (morph?.page === ed.page.id) hidden = new Set([...(hidden || []), ...morph.pairs.map((p) => p.to)]);
+  drawPage(bctx, ed.page, { hidden, alphaOf: audio.alphaOf(scale) });
 }
 
 function renderLive() {
   clear(lctx);
+  if (morph) drawMorph(lctx);
   tools.drawOverlay(lctx);
 }
 
@@ -87,6 +159,7 @@ export function zoomAt(k, sx, sy, fromX = sx, fromY = sy) {
   v.y = sy - (fromY - v.y) * k;
   ed.fitted = false;
   clampView();
+  moving();
   tools.positionOverlays();
   schedule(true);
 }
@@ -127,7 +200,7 @@ export function commit(items, { repaint = true } = {}) {
   h.redo = [];
   ed.page.items = items;
   touch();
-  syncBar();
+  syncState();
   schedule(repaint);
 }
 
@@ -135,6 +208,7 @@ function step(from, to) {
   if (ed.action) return;
   tools.finishText();
   tools.dropPending();
+  morph = null;
   const h = stacks();
   if (!h[from].length) return;
   ed.selection = null;
@@ -152,17 +226,23 @@ export const redo = () => step('redo', 'undo');
 
 export function showPage(i, { keepView = false } = {}) {
   tools.reset();
+  morph = null;
+  const before = ed.index;
   ed.index = Math.max(0, Math.min(ed.pages.length - 1, i));
   ed.nb.lastPage = ed.index;
   db.saveSoon('notebooks', ed.nb);
   syncBar();
   if (keepView) schedule(true); else fit();
+  if (ed.index !== before) {
+    const from = ed.index > before ? 70 : -70;
+    animate(stage, [{ opacity: 0, transform: `translateX(${from}px)` }, { opacity: 1, transform: 'none' }]);
+  }
   preload(ed.page).then(() => schedule(true));
 }
 
 const blankLike = (p) => ({
   id: db.uid(), nbId: ed.nb.id, w: 1000, h: 1414,
-  template: p.pdf ? 'blank' : p.template, paperColor: p.paperColor, items: [],
+  template: p.pdf ? 'blank' : p.template, paperColor: p.paperColor, spacing: p.spacing, items: [],
 });
 
 function insertPage(page, at) {
@@ -234,8 +314,11 @@ async function templateDialog() {
   const paper = el('select', { class: 'field', 'aria-label': 'Color del papel' },
     el('option', { value: 'white' }, 'Papel blanco'), el('option', { value: 'cream' }, 'Papel crema'), el('option', { value: 'black' }, 'Papel negro'));
   paper.value = page.paperColor;
+  const draft = () => ({ template: template.value, paperColor: paper.value });
+  const gap = spacingControl(draft, () => {}, drawPaper, spacingOf(page));
+  template.onchange = paper.onchange = () => gap.draw();
   const scope = await modal({
-    title: 'Papel de la hoja', body: el('div', { class: 'stack' }, template, paper),
+    title: 'Papel y renglones', body: el('div', { class: 'stack' }, template, paper, gap.node),
     actions: [{ label: 'Todas las hojas', value: 'all' }, { label: 'Esta hoja', value: 'one', kind: 'primary' }],
   });
   if (!scope) return;
@@ -243,6 +326,7 @@ async function templateDialog() {
     if (p.pdf) continue;
     p.template = template.value;
     p.paperColor = paper.value;
+    p.spacing = gap.value();
     touch(p);
   }
   syncBar();
@@ -283,8 +367,15 @@ async function addImage() {
 
 /* ---------- Barra ---------- */
 
+let previousTool = 'eraser';
+/** Alterna con la herramienta anterior (doble toque con un dedo). */
+export function swapTool() {
+  setTool(previousTool === settings.tool ? 'eraser' : previousTool);
+  toast(TOOL_LIST.find(([id]) => id === settings.tool)[1]);
+}
 export function setTool(tool) {
   if (tool === 'image') return addImage();
+  if (tool !== settings.tool) previousTool = settings.tool;
   tools.reset();
   settings.tool = tool;
   saveSettings();
@@ -293,7 +384,8 @@ export function setTool(tool) {
 }
 
 const bar = {};
-export function syncBar() {
+let shownTool;
+function syncState() {
   if (!ed.nb) return;
   for (const [id, b] of Object.entries(bar.tools)) b.classList.toggle('active', id === settings.tool);
   bar.ruler.classList.toggle('active', Boolean(ed.ruler));
@@ -306,26 +398,39 @@ export function syncBar() {
   bar.redo.disabled = !stacks().redo.length;
   bar.label.textContent = `${ed.index + 1} / ${ed.pages.length}`;
   bar.prev.disabled = ed.index === 0;
+}
+export function syncBar() {
+  if (!ed.nb) return;
+  syncState();
   bar.options.replaceChildren(...toolOptions(() => { syncBar(); schedule(); }));
+  if (shownTool !== settings.tool) animate(bar.options, [{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], 220);
+  shownTool = settings.tool;
 }
 
 function build() {
   bar.tools = {};
-  const toolButtons = TOOL_LIST.map(([id, label]) => (bar.tools[id] = iconButton(id, label, () => setTool(id), 'tool tool-' + id)));
-  bar.ruler = iconButton('ruler', 'Regla', () => { tools.toggleRuler(); syncBar(); });
-  bar.finger = iconButton('finger', 'Dibujar con el dedo', () => { settings.finger = !settings.finger; saveSettings(); syncBar(); });
+  const toolButtons = TOOL_LIST.map(([id, label, short]) => (bar.tools[id] = toolButton(id, short, label, () => setTool(id), 'tool tool-' + id)));
+  bar.ruler = toolButton('ruler', 'Regla', 'Regla', () => { tools.toggleRuler(); syncBar(); }, 'tool tool-ruler');
+  bar.finger = toolButton('finger', 'Dedo', 'Dibujar con el dedo', () => { settings.finger = !settings.finger; saveSettings(); syncBar(); }, 'tool tool-finger');
   bar.undo = iconButton('undo', 'Deshacer', undo);
   bar.redo = iconButton('redo', 'Rehacer', redo);
   bar.prev = iconButton('back', 'Hoja anterior', () => showPage(ed.index - 1));
   bar.label = el('button', { class: 'page-label', title: 'Ver hojas', onclick: () => pagesDialog() });
   bar.options = el('div', { class: 'options' });
-  bar.title = el('input', { class: 'title', 'aria-label': 'Nombre del cuaderno', autocomplete: 'off' });
-  bar.title.oninput = () => { ed.nb.title = bar.title.value; ed.nb.updated = Date.now(); db.saveSoon('notebooks', ed.nb); };
+  bar.title = el('button', {
+    class: 'title', title: 'Cambiar nombre', onclick: async () => {
+      const name = await ask('Nombre del cuaderno', ed.nb.title);
+      if (!name) return;
+      ed.nb.title = bar.title.textContent = name;
+      ed.nb.updated = Date.now();
+      db.saveSoon('notebooks', ed.nb);
+    },
+  });
   bar.audio = audio.button;
   bar.mode = iconButton('eye', 'Modo lectura', () => { tools.reset(); ed.reading = !ed.reading; syncBar(); schedule(true); });
 
   const more = iconButton('more', 'Más opciones', (e) => menu(e.currentTarget, [
-    { icon: 'book', label: 'Papel y plantilla', run: templateDialog },
+    { icon: 'book', label: 'Papel y renglones', run: templateDialog },
     { icon: 'bookmark', label: ed.page.bookmark ? 'Quitar marcador' : 'Marcar esta hoja', run: () => { ed.page.bookmark = !ed.page.bookmark; touch(); toast(ed.page.bookmark ? 'Hoja marcada' : 'Marcador quitado'); } },
     { icon: 'fit', label: 'Ajustar a la pantalla', run: fit },
     { icon: 'image', label: 'Exportar hoja como imagen', run: () => exportPng(ed.nb, ed.page, ed.index) },
@@ -359,7 +464,7 @@ export function initEditor(node, exit) {
   onExit = exit;
   audio = createAudio(ed, { schedule, syncBar, showPage });
   build();
-  tools = createTools(ed, { stage, schedule, commit, undo, redo, zoomAt, clampView, fit, showPage, nextPage, syncBar, paintOnTop, setTool, touch });
+  tools = createTools(ed, { stage, schedule, commit, undo, redo, zoomAt, clampView, fit, showPage, nextPage, syncBar, paintOnTop, setTool, touch, drawNow, morph: startMorph, swapTool });
   new ResizeObserver(resize).observe(stage);
   onAssetReady(() => { if (ed.nb) schedule(true); });
   addEventListener('keydown', (e) => {
@@ -381,7 +486,7 @@ export async function openEditor(id) {
   Object.assign(ed, { nb, pages, index: Math.min(nb.lastPage || 0, pages.length - 1), selection: null, action: null, ruler: null, fitted: true,
     // En un celular se abre para repasar; con un toque se pasa a editar.
     reading: Math.min(screen.width, screen.height) < 600 });
-  bar.title.value = nb.title;
+  bar.title.textContent = nb.title;
   syncBar();
   await new Promise(requestAnimationFrame); // espera a que la pantalla tenga tamaño
   resize();

@@ -389,16 +389,13 @@ dialog.closing { animation: sheet-out .17s ease-in forwards; pointer-events: non
 .tool-ruler { --tc: #64748b; }
 .tool-finger { --tc: #0f9d8a; }
 .tool-undo { --tc: #64748b; }
-.tools .icon-btn.labeled.active, .wheel .icon-btn.active { background: color-mix(in srgb, var(--tc) 15%, transparent); color: var(--tc); box-shadow: none; transform: none; }
+.tools .icon-btn.labeled.active { background: color-mix(in srgb, var(--tc) 15%, transparent); color: var(--tc); box-shadow: none; transform: none; }
 .labeled.active i { background: var(--tc); color: #fff; transform: translateY(-2px) scale(1.08); box-shadow: 0 5px 12px color-mix(in srgb, var(--tc) 50%, transparent); }
 .labeled.active span { color: var(--tc); font-weight: 800; }
 .tools .icon-btn.labeled.tool.active { animation: none; }
 .labeled.active i { animation: bounce .45s; }
 .sep { height: 38px; align-self: center; }
 
-.wheel { position: absolute; width: 0; height: 0; z-index: 4; }
-.wheel .icon-btn { position: absolute; left: -30px; top: -31px; width: 60px; height: 62px; transform: translate(var(--x), var(--y)); color: var(--tc); background: var(--panel); box-shadow: var(--shadow); animation: fan .3s var(--spring) calc(var(--i) * 25ms) backwards; }
-@keyframes fan { from { opacity: 0; transform: translate(0, 0) scale(.3); } }
 @media (max-width: 600px) { .icon-btn.labeled { min-width: 52px; height: 54px; } }
 @media (max-height: 500px) { .icon-btn.labeled { height: 46px; } .labeled i { height: 24px; } #editor .toolrow { padding: 2px 6px; } }
 
@@ -610,7 +607,6 @@ dialog[open] { animation-duration: .5s; }
 .menu { animation-duration: .42s; }
 .toast { animation-duration: .55s; }
 .selection-bar { animation-duration: .42s; }
-.wheel .icon-btn { animation-duration: .5s; }
 .stage.turn { perspective: 2200px; }
 .stage .turning { z-index: 1; will-change: transform; pointer-events: none; }
 .stage.turn canvas { backface-visibility: hidden; }
@@ -711,13 +707,3 @@ dialog.studio-dialog { width: min(860px, 96vw); height: min(700px, 94dvh); }
   .studio-dialog .dialog-body { padding-left: 14px; padding-right: 14px; }
 }
 @media (max-height: 500px) { .studio-stage .chip { right: 10px; bottom: 10px; padding: 0 10px; gap: 0; font-size: 0; } .studio-stage .cover span { font-size: 10px; padding: 4px; } .studio-book { width: 80px; } .studio-sheet { width: 78px; } .studio-form { overflow-y: auto; } .studio-form > .studio-side { flex: none; overflow: visible; } }
-
-/* ---------- Cambio rápido ---------- */
-.swap {
-  position: absolute; z-index: 3; display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%; touch-action: none;
-  background: var(--panel); border: 2px solid color-mix(in srgb, var(--tc) 45%, transparent); box-shadow: var(--shadow); opacity: .88;
-}
-.swap.held { background: var(--tc); color: #fff; opacity: 1; box-shadow: 0 0 0 7px color-mix(in srgb, var(--tc) 28%, transparent); }
-.landing .swap { opacity: 0; }
-.swap, .swap:active:not(:disabled) { transition: background-color .2s, box-shadow .2s, opacity .2s; }
-.wheel .icon-btn.active { transform: translate(var(--x), var(--y)); background: color-mix(in srgb, var(--tc) 15%, var(--panel)); box-shadow: var(--shadow); }

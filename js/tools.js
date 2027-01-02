@@ -1,5 +1,5 @@
 // Herramientas y entrada: Apple Pencil, dedos y ratón.
-import { el, icon, iconButton, toolButton, menu, toast } from './ui.js';
+import { el, icon, iconButton, menu, toast } from './ui.js';
 import { drawSegments, drawItem, headOf, FONTS, PAPERS, bbox, spacingOf, samples, transform, visibleItems, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
 import * as db from './db.js';
 import { settings, saveSettings } from './settings.js';
@@ -651,7 +651,6 @@ export function createTools(ed, app) {
   }
 
   function positionOverlays() {
-    closeWheel();
     if (editing) {
       const { item, area } = editing;
       const pad = item.t === 'sticky' ? 14 : 0;
@@ -751,42 +750,7 @@ export function createTools(ed, app) {
     waitToTidy();
   }
 
-  /* ----- Cambio rápido: Safari no avisa del doble toque ni del apretón del Pencil, así que se usa la punta ----- */
-  let wheel = null, press = null, tapped = null, lastTap = 0;
-  const TAPPABLE = ['pen', 'highlighter', 'eraser', 'lasso', 'shape', 'laser'];
-  const swap = (x, y) => (settings.swap.what === 'wheel' ? openWheel(x, y) : app.swapTool());
-  /** Dos toques seguidos de la punta en el mismo sitio. Devuelve true si cambió de herramienta. */
-  function penTap(e) {
-    const p = press, before = tapped;
-    press = tapped = null;
-    if (!p || !settings.swap.tap || !TAPPABLE.includes(settings.tool) || e.timeStamp - p.t > 220) return false;
-    // Muy juntos y muy seguidos: los puntos de «…» o «ü» van más separados.
-    if (!before || p.t - before.t > 300 || Math.hypot(p.x - before.x, p.y - before.y) > 9 || before.page !== ed.page) { tapped = { t: e.timeStamp, x: p.x, y: p.y, items: p.items, page: ed.page }; return false; }
-    cancelAction();
-    if (ed.page.items !== before.items) app.undo(); // lo que dejó el primer toque
-    swap(...screen(e));
-    return true;
-  }
-  const closeWheel = () => { wheel?.remove(); wheel = null; };
-  function openWheel(x, y) {
-    closeWheel();
-    const options = [
-      ['pen', 'Pluma', () => app.setTool('pen')], ['highlighter', 'Resaltar', () => app.setTool('highlighter')],
-      ['eraser', 'Borrar', () => app.setTool('eraser')], ['lasso', 'Lazo', () => app.setTool('lasso')],
-      ['shape', 'Formas', () => app.setTool('shape')], ['undo', 'Deshacer', () => app.undo()],
-    ];
-    wheel = el('div', { class: 'wheel' }, options.map(([ic, label, run], i) => {
-      const b = toolButton(ic, label, label, () => { closeWheel(); run(); }, 'tool tool-' + ic + (ic === settings.tool ? ' active' : ''));
-      const a = (i / options.length) * Math.PI * 2 - Math.PI / 2;
-      b.style.setProperty('--x', Math.round(Math.cos(a) * 88) + 'px');
-      b.style.setProperty('--y', Math.round(Math.sin(a) * 88) + 'px');
-      b.style.setProperty('--i', i);
-      return b;
-    }));
-    wheel.style.left = Math.max(124, Math.min(stage.clientWidth - 124, x)) + 'px';
-    wheel.style.top = Math.max(124, Math.min(stage.clientHeight - 124, y)) + 'px';
-    stage.append(wheel);
-  }
+  let lastTap = 0;
 
   /* ----- Gestos con dedos: mover, zoom, regla, toques ----- */
 
@@ -843,7 +807,7 @@ export function createTools(ed, app) {
       // Tocar una cinta la destapa; dos toques seguidos cambian de herramienta.
       if (onDate(g.at)) app.changeDate();
       else if (!toggleTape(g.at) && !ed.reading) {
-        if (performance.now() - lastTap < 350) { lastTap = 0; swap(...screen(e)); }
+        if (performance.now() - lastTap < 350) { lastTap = 0; app.swapTool(); }
         else lastTap = performance.now();
       }
     }
@@ -853,11 +817,10 @@ export function createTools(ed, app) {
   }
 
   stage.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.selection-bar, .text-editor, .wheel')) return;
+    if (e.target.closest('.selection-bar, .text-editor')) return;
     e.preventDefault();
     place();
     app.stopGlide();
-    if (wheel) { closeWheel(); return; }
     if (editing) { finishText(); return; }
     document.activeElement?.blur();
     stage.setPointerCapture(e.pointerId);
@@ -887,7 +850,6 @@ export function createTools(ed, app) {
       ed.action = Object.assign(action, { id: e.pointerId, type: e.pointerType, at: [e.clientX, e.clientY] });
       ed.hover = null;
       db.defer();
-      if (e.pointerType === 'pen') press = { t: e.timeStamp, x: e.clientX, y: e.clientY, items: ed.page.items };
       app.drawNow(); // el primer punto aparece al instante
     } else if (e.pointerType === 'touch') startTouch(e);
   });
@@ -917,7 +879,6 @@ export function createTools(ed, app) {
   stage.addEventListener('pointermove', (e) => {
     const a = ed.action;
     if (a && e.pointerId === a.id) {
-      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 7) press = tapped = null;
       a.at = [e.clientX, e.clientY];
       const events = e.getCoalescedEvents?.() || [];
       for (const ev of events.length ? events : [e]) a.move(toPoint(ev));
@@ -939,8 +900,7 @@ export function createTools(ed, app) {
   });
   stage.addEventListener('pointerleave', () => { if (ed.hover) { ed.hover = null; app.schedule(); } });
   const release = (cancelled) => (e) => {
-    if (cancelled) press = tapped = null;
-    if (ed.action && e.pointerId === ed.action.id) { if (e.pointerType === 'pen' && penTap(e)) return; (cancelled ? cancelAction : endAction)(); }
+    if (ed.action && e.pointerId === ed.action.id) (cancelled ? cancelAction : endAction)();
     else endTouch(e, cancelled);
   };
   stage.addEventListener('pointerup', release(false));
@@ -956,7 +916,7 @@ export function createTools(ed, app) {
 
   // Evita que iPadOS active «Escribir a mano» sobre la hoja o haga zoom de la web.
   for (const type of ['touchstart', 'touchmove']) {
-    stage.addEventListener(type, (e) => { if (!e.target.closest('.selection-bar, .text-editor, .wheel')) e.preventDefault(); }, { passive: false });
+    stage.addEventListener(type, (e) => { if (!e.target.closest('.selection-bar, .text-editor')) e.preventDefault(); }, { passive: false });
   }
 
   const api = {
@@ -968,7 +928,7 @@ export function createTools(ed, app) {
       const r = tipReach(settings.tool, settings[settings.tool], ed.view.scale) / ed.view.scale, [x, y] = ed.hover.at;
       return [x - r, y - r, x + r, y + r];
     },
-    swap, select, finishText, positionOverlays, dropPending,
+    select, finishText, positionOverlays, dropPending,
     settled: () => busy,
     reset() {
       flushTidy();
@@ -980,8 +940,6 @@ export function createTools(ed, app) {
       gesture = null;
       selectionBar?.remove();
       selectionBar = null;
-      press = tapped = null;
-      closeWheel();
       ed.hover = null;
     },
     deleteSelection() { if (ed.selection?.items.length) removeSelected(); },

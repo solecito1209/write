@@ -10,7 +10,6 @@ const defaults = {
   tape: { color: '#f4a259', size: 36, pattern: 'stripes' },
   laser: { color: '#ff2d55', mode: 'trail', fade: 700 },
   lasso: { mode: 'free', only: 'all' },
-  swap: { what: 'eraser', tap: true, button: true, side: 'left', y: 0.55 }, // cambio rápido de herramienta
   pens: [],
   sheet: { template: 'lines', paperColor: 'white', spacing: null }, // papel de las hojas sueltas
   colors: ['#1c1c1e', '#0a5bd3', '#d12f2f', '#1f8a4c', '#7b3fb5', '#e8700a'],

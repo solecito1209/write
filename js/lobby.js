@@ -666,14 +666,6 @@ async function newNotebook(kind) {
 export async function settingsDialog(inNotebook = false) {
   inNotebook = inNotebook === true;
   const toggle = (label, key, hint) => switchRow(label, hint, settings[key], (v) => { settings[key] = v; saveSettings(); });
-  const part = (label, key, hint) => switchRow(label, hint, settings.swap[key], (v) => { settings.swap[key] = v; saveSettings(); });
-  const swapChoice = () => {
-    const row = el('div', { class: 'seg styles' });
-    const draw = () => row.replaceChildren(...[['eraser', 'Borrador'], ['last', 'La anterior'], ['wheel', 'Rueda']].map(([k, label]) =>
-      el('button', { class: settings.swap.what === k ? 'active' : '', 'aria-pressed': String(settings.swap.what === k), onclick: () => { settings.swap.what = k; saveSettings(); draw(); } }, label)));
-    draw();
-    return row;
-  };
   const storage = el('small', {}, '');
   navigator.storage?.estimate?.().then(({ usage }) => { storage.textContent = `Espacio usado: ${(usage / 1048576).toFixed(1)} MB`; });
   const ver = el('small', {}, '');
@@ -688,11 +680,6 @@ export async function settingsDialog(inNotebook = false) {
       group('Lápiz y dedo',
         toggle('Dibujar con el dedo', 'finger', 'Se desactiva solo al usar el Apple Pencil.'),
         toggle('Enderezar formas', 'snap', 'Deja el lápiz quieto al final del trazo.')),
-      group('Cambio rápido de herramienta',
-        swapChoice(),
-        part('Doble toque con la punta', 'tap', 'Toca dos veces seguidas el mismo punto de la hoja.'),
-        part('Botón flotante', 'button', 'Un toque cambia. Mientras lo mantienes, el lápiz borra. Arrástralo a donde te quede cómodo.'),
-        el('p', { class: 'note' }, 'El doble toque en el cuerpo del Pencil y el apretón no funcionan aquí: Apple solo se los entrega a las apps nativas.')),
       group('Tus apuntes',
         el('p', { class: 'note' }, 'Se guardan solo en este dispositivo. Haz una copia de vez en cuando.'),
         el('button', { class: 'btn primary', onclick: async () => {
@@ -713,7 +700,7 @@ export async function settingsDialog(inNotebook = false) {
       group('Gestos',
         shortcuts([
           ['Toque con 2 dedos', 'Deshacer'], ['Toque con 3 dedos', 'Rehacer'],
-          ['Doble toque con 1 dedo', 'Cambiar de herramienta'], ['Doble toque con la punta', 'Cambiar de herramienta'],
+          ['Doble toque con 1 dedo', 'Cambiar de herramienta'],
           ['Mantener y soltar una forma', 'Enderezarla'], ['Tocar la fecha de un diario', 'Cambiar de día'],
           ['Pellizcar', 'Acercar o alejar'], ['Deslizar de lado', 'Pasar de hoja'],
         ])),

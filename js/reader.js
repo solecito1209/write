@@ -215,19 +215,24 @@ export function run(data, T) {
 /* ---------- Diccionario ---------- */
 
 let words = null; // árbol de letras: Map por nodo, con `word` y `rank`
-export function loadWords(list) {
+export function loadWords(list, study = []) {
   words = { next: new Map() };
-  list.forEach((w, rank) => {
-    const plain = strip(w);
+  const add = (w, rank) => {
     let node = words;
-    for (const c of plain) {
+    for (const c of strip(w)) {
       let n = node.next.get(c);
       if (!n) node.next.set(c, n = { next: new Map() });
       node = n;
     }
-    if (!node.forms) { node.forms = [w]; node.rank = rank; } else node.forms.push(w);
-  });
+    if (!node.forms) node.forms = [];
+    if (!node.forms.includes(w)) node.forms.push(w);
+    node.rank = Math.min(node.rank ?? Infinity, rank);
+  };
+  list.forEach(add);
+  // En unos apuntes estas palabras son mucho más corrientes que en una película.
+  for (const w of study) add(w, STUDY_RANK);
 }
+const STUDY_RANK = 3000;
 export const strip = (w) => w.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
 const add = (a, b) => (a === -Infinity ? b : b === -Infinity ? a : a > b ? a + Math.log1p(Math.exp(b - a)) : b + Math.log1p(Math.exp(a - b)));
@@ -284,11 +289,14 @@ export function readWord(strokes, m = metrics(strokes)) {
   const { logp, T } = run(seq.data, seq.length);
   const free = beam(logp, T, null, 12);
   let plain = tidyCase(free[0]?.text || ''), score = free[0]?.score ?? -Infinity, known = null;
+  const options = new Map(); // palabras posibles: cuánto peor encajan que la lectura libre
   if (words && plain.length > 1 && !/\d{2}/.test(plain)) {
     let best = -Infinity;
     for (const b of beam(logp, T, words, 40)) {
       if (!b.node.forms) continue;
       const s = b.score - 0.22 * Math.log(b.node.rank + 20);
+      const plainWord = b.text.toLowerCase();
+      if (!options.has(plainWord)) options.set(plainWord, { loss: score - b.score, rank: b.node.rank });
       if (s > best) { best = s; known = b; }
     }
     // El diccionario manda si la palabra encaja casi tan bien como la lectura libre.
@@ -302,7 +310,7 @@ export function readWord(strokes, m = metrics(strokes)) {
   if (!plain) return null;
   const letters = align(logp, T, plain);
   const sure = letters.length ? letters.reduce((s, l) => s + l.p, 0) / letters.length : 0;
-  return { text: accents(plain, known?.node.forms, letters, strokes, seq, m), plain, sure, known: Boolean(known), letters, at: seq.at, spot: seq.spot, marks: seq.marks };
+  return { text: accents(plain, known?.node.forms, letters, strokes, seq, m), plain, sure, known: Boolean(known), options: [...options].slice(0, 12), letters, at: seq.at, spot: seq.spot, marks: seq.marks };
 }
 
 /** Como `readWord`, pero si duda vuelve a mirar suponiendo la letra más pequeña o más grande. */
@@ -361,23 +369,27 @@ function accents(plain, forms, letters, strokes, seq, { xh }) {
   for (const b of seen) {
     let best = -1, near = Infinity;
     letters.forEach((l, n) => {
-      if (!/[aeiounAEIOUN]/.test(l.char)) return;
+      if (!/[aeiounj]/i.test(l.char)) return;
       const box = bounds(seq.at.slice(l.from, l.to + 1).length ? [[...new Set(seq.at.slice(l.from, l.to + 1))].flatMap((i) => strokes[i])].filter((s) => s.length) : [[[0, 0]]]);
       const d = Math.abs((box.x0 + box.x1) / 2 - (b.x0 + b.x1) / 2);
       if (d < near) { near = d; best = n; }
     });
-    if (best >= 0) marked.add(best);
+    // Sobre una «i», un punto corto es su punto; la tilde de «í» es más larga.
+    if (best >= 0 && letters[best].char !== 'j' && !(/i/i.test(letters[best].char) && Math.max(b.w, b.h) < xh * 0.34)) marked.add(best);
   }
+  // Tantos signos como «i» y «j»: son sus puntos, no la tilde de la vocal de al lado.
+  if (seen.length <= [...plain].filter((c) => 'ij'.includes(c)).length) for (const i of [...marked]) if (!/i/i.test(plain[i])) marked.delete(i);
   const fit = (w) => [...w].reduce((n, c, i) => n + (strip(c) !== c ? (marked.has(i) ? 2 : -1) : marked.has(i) && !/[ij]/i.test(c) ? -0.5 : 0), 0);
   let pick = plain;
-  if (forms) pick = [...forms].sort((a, b) => fit(b) - fit(a))[0];
-  else pick = [...plain].map((c, i) => (marked.has(i) && !/i/i.test(c) ? (c === 'n' ? 'ñ' : c === 'N' ? 'Ñ' : (c + '\u0301').normalize('NFC')) : c)).join('');
+  forms = forms?.map((w) => w.normalize('NFC')).filter((w) => [...w].length === plain.length);
+  if (forms?.length) pick = forms.sort((a, b) => fit(b) - fit(a))[0];
+  else pick = [...plain].map((c, i) => (marked.has(i) && !/i/i.test(c) ? (c === 'n' ? 'ñ' : c === 'N' ? 'Ñ' : (/[aeou]/i.test(c) ? (c + '\u0301').normalize('NFC') : c)) : c)).join('');
   return [...pick].map((c, i) => (plain[i] !== plain[i].toLowerCase() ? c.toUpperCase() : c)).join('');
 }
 
 /** Carga los pesos y el diccionario la primera vez que hacen falta. */
 export function ready() {
-  loading ||= Promise.all([import('../vendor/reader/model.js'), import('../vendor/reader/words.js')]).then(([m, w]) => { loadModel(m.default); loadWords(w.default); });
+  loading ||= Promise.all([import('../vendor/reader/model.js'), import('../vendor/reader/words.js'), import('../vendor/reader/study.js')]).then(([m, w, s]) => { loadModel(m.default); loadWords(w.default, s.default); });
   return loading;
 }
 export const isReady = () => Boolean(net && words);

@@ -3,14 +3,13 @@ import { el, icon, switchRow } from './ui.js';
 import { settings, saveSettings } from './settings.js';
 import { STYLES } from './alphabet.js';
 import { beautify, toText } from './beautify.js';
-import { improve } from './handwriting.js';
 import { drawItem } from './render.js';
-import { letterModel, memory, ready, teachDialog, writeText } from './myletters.js';
+import { ready, teachDialog, writeText } from './myletters.js';
 
 const LABELS = { none: 'Solo limpiar', ...STYLES };
 const HINTS = {
   none: 'Quita el temblor y ordena, sin cambiar tus letras.',
-  mine: 'Cada letra se parece a la mejor versión de la tuya.',
+  mine: 'Reescribe con las letras que le enseñaste.',
   round: 'Letra de imprenta, redonda y clara.',
   elegant: 'Cursiva inclinada, con curvas de caligrafía.',
 };
@@ -40,16 +39,14 @@ function trial(h) {
       note.textContent = 'Escribe aquí una palabra y mira cómo queda.';
       return draw(shown);
     }
-    const changes = improve(raw, { soften: h.smooth, align: h.align, samples: memory(), model: letterModel() });
-    let out = raw.map((s) => changes.get(s) || s), text = '';
-    if (h.smooth && h.style !== 'none') {
-      const nicer = await beautify(out, { style: h.style, amount: h.amount, raw }).catch(() => new Map());
-      text = await toText(raw).catch(() => '');
-      out = out.flatMap((s) => nicer.get(s) || [s]);
-    }
+    const nicer = await beautify(raw, { style: h.smooth ? h.style : 'none', amount: h.amount, align: h.align }).catch(() => new Map());
+    const out = raw.flatMap((s) => nicer.get(s) || [s]);
+    const text = h.smooth && h.style !== 'none' ? await toText(raw).catch(() => '') : '';
     if (id !== turn || current) return;
     shown = out;
-    note.textContent = text ? `Write lee: «${text}». Toca para escribir otra.` : 'Toca para escribir otra.';
+    // Se dice qué palabras no ha tocado, para que no parezca un fallo.
+    const kept = text && raw.some((s) => nicer.get(s)?.some((n) => !n.xh)) ? ' Lo que no lee con seguridad lo deja con tu letra.' : '';
+    note.textContent = text ? `Write lee: «${text}». Toca para escribir otra.${kept}` : 'Toca para escribir otra.';
     draw(shown);
   }
   const point = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H, e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5]; };
@@ -81,8 +78,8 @@ function trial(h) {
   return { node: el('div', { class: 'trial-box' }, canvas, note), update };
 }
 
-/** El equilibrio recomendado: la letra queda bonita sin dejar de ser la tuya. */
-const BEST = { style: 'round', amount: 0.55 };
+/** El punto recomendado: letra cuidada, a tu tamaño y con un poco de tu inclinación. */
+const BEST = { style: 'round', amount: 0.85 };
 
 /** Apartado «Tu letra» de los ajustes. */
 export function letterSettings() {
@@ -95,7 +92,7 @@ export function letterSettings() {
   range.oninput = () => { h.amount = +range.value; saveSettings(); drawBest(); test.update(); };
   const best = el('button', { class: 'chip', onclick: () => { Object.assign(h, BEST); range.value = h.amount; changed(); } }, 'Volver al punto recomendado');
   const drawBest = () => { best.hidden = h.style === BEST.style && Math.abs(h.amount - BEST.amount) < 0.01; };
-  const strength = el('div', { class: 'strength' }, el('span', {}, 'Más mía'), range, el('span', {}, 'Más bonita'));
+  const strength = el('div', { class: 'strength' }, el('span', {}, 'Más suelta'), range, el('span', {}, 'Más perfecta'));
   const teach = el('button', { class: 'btn', onclick: async () => { await teachDialog(); drawStyle(); test.update(); } });
   const drawStyle = () => {
     drawBest();
@@ -114,8 +111,8 @@ export function letterSettings() {
   wait.onchange = () => { h.wait = +wait.value; saveSettings(); };
   return el('div', { class: 'stack' },
     test.node, styles, hint, strength, best, teach,
-    toggle('smooth', 'Embellecer la letra', 'Reconoce lo que escribes y lo deja más bonito.'),
-    toggle('align', 'Ordenar renglones y tamaños', 'Asienta las letras en la línea y las iguala.'),
+    toggle('smooth', 'Embellecer la letra', 'Reescribe con letra bonita las palabras que lee con seguridad. Las demás las deja con la tuya.'),
+    toggle('align', 'Ordenar renglones y tamaños', 'Apoya cada palabra en la línea e iguala los tamaños.'),
     el('h4', {}, 'Cuándo se corrige'), wait,
     el('small', {}, 'Si no te gusta un cambio, toca Deshacer.'));
 }

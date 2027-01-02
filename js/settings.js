@@ -16,7 +16,7 @@ const defaults = {
   finger: true,
   penSeen: false,
   snap: true,
-  handwriting: { smooth: true, align: true, wait: 1500, style: 'round', amount: 0.55 },
+  handwriting: { smooth: true, align: true, wait: 1500, style: 'round', amount: 0.85, v: 2 },
   quick: { ink: ['#1c1c1e', '#0a5bd3', '#d12f2f'], highlighter: ['#ffd60a', '#5ee06b', '#5ac8fa'] },
   autoUpdate: true,
   sort: 'recent',
@@ -26,6 +26,9 @@ const defaults = {
 
 let stored = {};
 try { stored = JSON.parse(localStorage.getItem('apuntes-settings-v2')) || {}; } catch {}
+
+// La intensidad cambió de significado: se parte del nuevo punto recomendado.
+if (stored.handwriting && stored.handwriting.v !== 2) Object.assign(stored.handwriting, { amount: defaults.handwriting.amount, v: 2 });
 
 export const settings = structuredClone(defaults);
 for (const [k, v] of Object.entries(stored)) {

@@ -3,9 +3,8 @@ import { el, icon, iconButton, menu, toast } from './ui.js';
 import { drawSegments, drawItem, headOf, FONTS, PAPERS, bbox, spacingOf, samples, transform, visibleItems, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
 import * as db from './db.js';
 import { settings, saveSettings } from './settings.js';
-import { improve, ruleFor } from './handwriting.js';
+import { ruleFor } from './handwriting.js';
 import { saveElement } from './elements.js';
-import { letterModel, memory, remember } from './myletters.js';
 import { beautify, toText } from './beautify.js';
 import { drawTip, tipReach } from './tips.js';
 
@@ -261,39 +260,27 @@ export function createTools(ed, app) {
     applyTidy(batch.filter((s) => ed.page.items.includes(s)));
   }
   // Es un cambio aparte en el historial: «Deshacer» devuelve la letra original.
-  const improved = (strokes, options) => improve(strokes, {
-    ...options, spacing: ruleFor(ed.page),
-    samples: [...memory(), ...ed.page.items.filter((i) => i.t === 'stroke' && i.tool === 'pen')],
-    model: letterModel(),
-  });
   function applyTidy(strokes) {
     if (!strokes.length) return;
-    const { smooth: soften, align } = settings.handwriting;
-    const changes = improved(strokes, { soften, align });
-    remember(strokes.map((s) => changes.get(s) || s));
     const page = ed.page;
     busy = busy.then(async () => {
-      const final = await prettier(strokes, changes, soften, ruleFor(page));
+      const final = await prettier(strokes, page);
       // Mientras se leía pudo deshacerse o borrarse algo: solo se cambia lo que sigue en la hoja.
-      const pairs = [...final].filter(([s]) => page.items.includes(s));
-      if (!pairs.length) return;
-      const swap = new Map(pairs);
-      app.commit(page.items.flatMap((i) => swap.get(i) || [i]), { repaint: false, page });
-      if (page === ed.page) app.morph(pairsOf(swap));
+      if (!final.size || !strokes.every((s) => page.items.includes(s))) return;
+      app.commit(page.items.flatMap((i) => final.get(i) || [i]), { repaint: false, page });
+      if (page === ed.page) app.morph(pairsOf(final));
     }).catch((err) => console.error('Corrección', err));
   }
   let busy = Promise.resolve();
-  /** Lee las letras y las lleva al estilo elegido. Si el lector falla, queda la corrección básica. */
-  async function prettier(strokes, changes, soften, spacing) {
-    const out = new Map([...changes].map(([s, n]) => [s, [n]]));
-    const { style, amount } = settings.handwriting;
-    if (!soften || style === 'none' || !amount) return out;
-    const clean = strokes.map((s) => changes.get(s) || s);
-    try {
-      const nicer = await beautify(clean, { style, amount, spacing, raw: strokes });
-      strokes.forEach((s, i) => { const n = nicer.get(clean[i]); if (n) out.set(s, n); });
-    } catch (err) { console.error('Lector', err); }
-    return out;
+  /** Reescribe lo que se lee con seguridad; lo demás solo se asienta. Si el lector falla, la letra se queda como estaba. */
+  function prettier(strokes, page, force) {
+    const { style, amount, smooth, align } = settings.handwriting;
+    // El tamaño que ya llevan las palabras corregidas cerca, para que toda la hoja vaya a la par.
+    const y = centerY(strokes[strokes.length >> 1]);
+    const near = page.items.filter((i) => i.xh && !strokes.includes(i)).map((i) => [Math.abs(centerY(i) - y), i.xh]).sort((a, b) => a[0] - b[0]).slice(0, 30).map((n) => n[1]).sort((a, b) => a - b);
+    const own = new Set(strokes);
+    const others = page.items.filter((i) => i.t === 'stroke' && i.tool === 'pen' && !own.has(i)).map((i) => { const b = bbox(i); return { x0: b.x, x1: b.x + b.w, y0: b.y, y1: b.y + b.h }; });
+    return beautify(strokes, { others, style: smooth || force ? style : 'none', amount, align: align || force, spacing: ruleFor(page), xh: near[near.length >> 1] || 0 });
   }
   // Un trazo que desaparece se funde con el nuevo más cercano.
   const pairsOf = (swap) => {
@@ -579,7 +566,7 @@ export function createTools(ed, app) {
       iconButton('palette', 'Color', recolor),
       sel.items.some((i) => i.t === 'stroke' && i.tool === 'pen') && iconButton('wand', 'Mejorar letra', async () => {
         const ink = penStrokes(sel.items);
-        const swap = await prettier(ink, improved(ink, {}), true, ruleFor(ed.page));
+        const swap = await prettier(ink, ed.page, true);
         if (ed.selection !== sel || !swap.size) return;
         app.commit(ed.page.items.flatMap((i) => swap.get(i) || [i]));
         select(sel.items.flatMap((i) => swap.get(i) || [i]));

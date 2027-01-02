@@ -10,30 +10,11 @@ const GROUPS = {
 };
 // Cada casilla mide 100 × 120; la letra se apoya en BASE y una minúscula mide X_HEIGHT.
 const W = 100, H = 120, BASE = 84, X_HEIGHT = 38;
-const MEMORY = 400;
 
 let letters = { id: 'letters', glyphs: {} };
-let style = { id: 'style', strokes: [] };
-let modelCache = null;
 
 export async function loadLetters() {
   letters = await db.get('kit', 'letters') || letters;
-  style = await db.get('kit', 'style') || style;
-  modelCache = null;
-}
-
-/** Trazos de las letras que has enseñado: [{ char, points }]. */
-export function letterModel() {
-  modelCache ||= Object.entries(letters.glyphs).flatMap(([char, strokes]) => strokes.map((points) => ({ char, points })));
-  return modelCache;
-}
-/** Trazos recientes de cualquier cuaderno: la corrección mejora cuanto más escribes. */
-export const memory = () => style.strokes;
-export function remember(strokes) {
-  const fresh = strokes.filter((s) => s.points.length > 2 && s.points.length < 220).map((s) => ({ points: s.points }));
-  if (!fresh.length) return;
-  style.strokes = [...style.strokes, ...fresh].slice(-MEMORY);
-  db.saveSoon('kit', style);
 }
 
 const taught = (chars) => [...chars].filter((c) => letters.glyphs[c]?.length).length;
@@ -91,7 +72,6 @@ function cell(char, onChange) {
   const finish = (keep) => () => {
     if (current && keep) {
       (letters.glyphs[char] ||= []).push(current);
-      modelCache = null;
       db.saveSoon('kit', letters);
     }
     current = null;
@@ -101,7 +81,7 @@ function cell(char, onChange) {
   canvas.onpointerup = finish(true);
   canvas.onpointercancel = finish(false);
   canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
-  clear.onclick = () => { delete letters.glyphs[char]; modelCache = null; db.saveSoon('kit', letters); draw(); onChange(); };
+  clear.onclick = () => { delete letters.glyphs[char]; db.saveSoon('kit', letters); draw(); onChange(); };
   draw();
   return node;
 }

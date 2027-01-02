@@ -84,6 +84,68 @@ export async function preload(page) {
 /* ---------- Papel ---------- */
 
 export function drawPaper(ctx, page) {
+  drawSheet(ctx, page);
+  if (page.date) drawDay(ctx, page);
+}
+
+/** Hasta dónde llega el encabezado de una hoja de diario. */
+export const headOf = (page) => (!page.date ? 0 : page.cont ? 70 : 176);
+
+// Encabezado de una entrada de diario: el día en grande, el ánimo y la idea para escribir.
+function drawDay(ctx, page) {
+  const { w, paperColor, tint = '#a44ee0' } = page;
+  const dark = paperColor === 'black';
+  const [y, m, d] = page.date.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  const upper = (t) => t[0].toUpperCase() + t.slice(1);
+  const rounded = 'ui-rounded, "SF Pro Rounded", ' + FONT;
+  const head = headOf(page);
+  ctx.save();
+  ctx.fillStyle = PAPERS[paperColor] || PAPERS.white;
+  ctx.fillRect(0, 0, w, head);
+  ctx.globalAlpha = dark ? 0.3 : 0.14;
+  ctx.fillStyle = tint;
+  ctx.fillRect(0, 0, w, head);
+  ctx.globalAlpha = 1;
+  ctx.textBaseline = 'alphabetic';
+  // El color de la tapa, aclarado u oscurecido para que siempre se lea sobre el papel.
+  const strong = `color-mix(in srgb, ${tint} 72%, ${dark ? '#fff' : '#111'})`;
+  const text = dark ? '#f2f2f7' : '#26262b';
+  ctx.fillStyle = tint;
+  ctx.fillStyle = strong;
+  if (page.cont) {
+    ctx.font = `600 24px ${rounded}`;
+    ctx.fillText(upper(date.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' })), 60, 44);
+    if (page.prompt) { ctx.font = `600 20px ${rounded}`; ctx.textAlign = 'right'; ctx.fillText(page.prompt, w - (page.mood ? 110 : 60), 43); }
+    if (page.mood) { ctx.font = `38px ${FONT}`; ctx.textAlign = 'right'; ctx.fillText(page.mood, w - 54, 48); }
+    ctx.restore();
+    return;
+  }
+  ctx.font = `800 118px ${rounded}`;
+  ctx.fillText(String(d), 54, 128);
+  const x = 54 + ctx.measureText(String(d)).width + 26;
+  ctx.fillStyle = text;
+  ctx.font = `700 40px ${rounded}`;
+  ctx.fillText(upper(date.toLocaleDateString('es', { weekday: 'long' })), x, 82);
+  ctx.globalAlpha = 0.72;
+  ctx.font = `500 27px ${rounded}`;
+  ctx.fillText(upper(date.toLocaleDateString('es', { month: 'long' })) + ' de ' + y, x, 120);
+  ctx.globalAlpha = 1;
+  if (page.mood) {
+    ctx.font = `76px ${FONT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(page.mood, w - 54, 118);
+    ctx.textAlign = 'left';
+  }
+  if (page.prompt) {
+    ctx.fillStyle = strong;
+    ctx.font = `600 24px ${rounded}`;
+    ctx.fillText(page.prompt, 60, 161);
+  }
+  ctx.restore();
+}
+
+function drawSheet(ctx, page) {
   const { w, h, template } = page;
   const dark = page.paperColor === 'black';
   ctx.fillStyle = PAPERS[page.paperColor] || PAPERS.white;
@@ -164,8 +226,11 @@ export function drawPaper(ctx, page) {
 /* ---------- Objetos ---------- */
 
 const measure = document.createElement('canvas').getContext('2d');
-export function wrapText(text, size, width) {
-  measure.font = `${size}px ${FONT}`;
+export const FONTS = { plain: FONT, rounded: 'ui-rounded, "SF Pro Rounded", ' + FONT, serif: 'ui-serif, Georgia, "Times New Roman", serif', mono: 'ui-monospace, Menlo, Consolas, monospace' };
+export const fontOf = (i) => `${i.bold ? '700 ' : ''}${i.size}px ${FONTS[i.font] || FONT}`;
+export function wrapText(item, width = item.w) {
+  const { text } = item;
+  measure.font = fontOf(item);
   const out = [];
   for (const para of text.split('\n')) {
     let line = '';
@@ -183,9 +248,11 @@ export function wrapText(text, size, width) {
   }
   return out;
 }
-export const textHeight = (i) => wrapText(i.text, i.size, i.w).length * i.size * 1.3;
+export const textHeight = (i) => wrapText(i).length * i.size * 1.3;
 
+/** Ancho del trazo según la presión. `press` es cuánto influye: 0 nada, 1 normal, 1.5 mucho. */
 export const penWidth = (s, pr) => {
+  if (s.press !== undefined) pr = Math.max(0, Math.min(1, 0.5 + (pr - 0.5) * s.press));
   if (s.pen === 'fountain') return s.size * (0.4 + pr * 1.2);
   if (s.pen === 'brush') return s.size * (0.15 + pr * pr * 4);
   return s.size;
@@ -198,11 +265,13 @@ function drawStroke(ctx, s, color, dark) {
   ctx.lineCap = ctx.lineJoin = 'round';
   ctx.strokeStyle = ctx.fillStyle = color;
   if (marker) {
-    ctx.globalAlpha *= dark ? 0.4 : 0.45;
+    ctx.globalAlpha *= (s.alpha ?? 0.45) * (dark ? 0.9 : 1);
+    if (s.tip === 'chisel') ctx.lineCap = 'butt';
     if (!dark) ctx.globalCompositeOperation = 'multiply';
   }
   if (pencil) ctx.globalAlpha *= 0.72;
   if (p.length === 1) {
+    if (marker && s.tip === 'chisel') { ctx.fillRect(p[0][0] - s.size * 0.18, p[0][1] - s.size / 2, s.size * 0.36, s.size); return; }
     ctx.beginPath();
     ctx.arc(p[0][0], p[0][1], (marker ? s.size : penWidth(s, p[0][2])) / 2, 0, Math.PI * 2);
     ctx.fill();
@@ -230,25 +299,43 @@ function drawStroke(ctx, s, color, dark) {
   }
 }
 
+// Vértices de las formas de lados rectos.
+function corners({ shape, x1, y1, x2, y2 }) {
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, rx = (x2 - x1) / 2, ry = (y2 - y1) / 2;
+  const ring = (n, f = () => 1) => Array.from({ length: n }, (_, i) => { const a = i / n * Math.PI * 2 - Math.PI / 2; return [cx + Math.cos(a) * rx * f(i), cy + Math.sin(a) * ry * f(i)]; });
+  if (shape === 'rect') return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+  if (shape === 'diamond') return [[cx, y1], [x2, cy], [cx, y2], [x1, cy]];
+  if (shape === 'star') return ring(10, (i) => (i % 2 ? 0.42 : 1));
+  if (shape === 'hexagon') return ring(6);
+  return [[cx, y1], [x2, y2], [x1, y2]];
+}
+const isLine = (shape) => shape === 'line' || shape === 'arrow' || shape === 'double';
+
 function drawShape(ctx, s, color) {
   const { x1, y1, x2, y2, shape } = s;
   ctx.strokeStyle = ctx.fillStyle = color;
   ctx.lineWidth = s.size;
   ctx.lineCap = ctx.lineJoin = 'round';
+  if (s.dash === 'dashed') ctx.setLineDash([s.size * 3 + 4, s.size * 2 + 4]);
+  else if (s.dash === 'dotted') ctx.setLineDash([0.1, s.size * 2 + 2]);
   ctx.beginPath();
-  if (shape === 'line' || shape === 'arrow') {
+  if (isLine(shape)) {
     ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-    if (shape === 'arrow') {
-      const a = Math.atan2(y2 - y1, x2 - x1), head = 12 + s.size * 2.5;
-      for (const d of [-0.45, 0.45]) { ctx.moveTo(x2, y2); ctx.lineTo(x2 - head * Math.cos(a + d), y2 - head * Math.sin(a + d)); }
+    ctx.stroke();
+    if (shape === 'line') return;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    const a = Math.atan2(y2 - y1, x2 - x1), head = Math.min(12 + s.size * 2.5, Math.hypot(x2 - x1, y2 - y1) * 0.5);
+    for (const d of [-0.45, 0.45]) {
+      ctx.moveTo(x2, y2); ctx.lineTo(x2 - head * Math.cos(a + d), y2 - head * Math.sin(a + d));
+      if (shape === 'double') { ctx.moveTo(x1, y1); ctx.lineTo(x1 + head * Math.cos(a + d), y1 + head * Math.sin(a + d)); }
     }
     ctx.stroke();
     return;
   }
-  if (shape === 'rect') ctx.rect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-  else if (shape === 'ellipse') ctx.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, Math.PI * 2);
-  else { ctx.moveTo((x1 + x2) / 2, y1); ctx.lineTo(x2, y2); ctx.lineTo(x1, y2); ctx.closePath(); }
-  if (s.fill) { ctx.save(); ctx.globalAlpha *= 0.18; ctx.fill(); ctx.restore(); }
+  if (shape === 'ellipse') ctx.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, Math.PI * 2);
+  else { corners(s).forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.closePath(); }
+  if (s.fill) { ctx.save(); ctx.globalAlpha *= s.fill === 'solid' ? 1 : 0.18; ctx.fill(); ctx.restore(); }
   ctx.stroke();
 }
 
@@ -301,10 +388,12 @@ export function drawItem(ctx, item, page) {
       ctx.beginPath(); ctx.rect(item.x, item.y, item.w, item.h); ctx.clip();
     }
     ctx.fillStyle = sticky ? INK : color;
-    ctx.font = `${item.size}px ${FONT}`;
+    ctx.font = fontOf(item);
     ctx.textBaseline = 'top';
-    wrapText(item.text, item.size, item.w - pad * 2)
-      .forEach((line, i) => ctx.fillText(line, item.x + pad, item.y + pad + i * item.size * 1.3));
+    const inner = item.w - pad * 2, side = { center: 0.5, right: 1 }[item.align] || 0;
+    ctx.textAlign = item.align || 'left';
+    wrapText(item, inner)
+      .forEach((line, i) => ctx.fillText(side ? line.trimEnd() : line, item.x + pad + inner * side, item.y + pad + i * item.size * 1.3));
   } else if (item.t === 'tape') {
     const len = Math.hypot(item.x2 - item.x1, item.y2 - item.y1);
     ctx.translate(item.x1, item.y1);
@@ -315,11 +404,22 @@ export function drawItem(ctx, item, page) {
     ctx.beginPath();
     ctx.rect(0, -item.size / 2, len, item.size);
     ctx.clip();
-    ctx.strokeStyle = '#ffffff66';
-    ctx.lineWidth = 6;
+    ctx.strokeStyle = ctx.fillStyle = '#ffffff66';
     ctx.beginPath();
-    for (let x = -item.size; x < len + item.size; x += 18) { ctx.moveTo(x, item.size / 2); ctx.lineTo(x + item.size, -item.size / 2); }
-    ctx.stroke();
+    const half = item.size / 2, pattern = item.pattern || 'stripes';
+    if (pattern === 'stripes') {
+      ctx.lineWidth = 6;
+      for (let x = -item.size; x < len + item.size; x += 18) { ctx.moveTo(x, half); ctx.lineTo(x + item.size, -half); }
+      ctx.stroke();
+    } else if (pattern === 'dots') {
+      for (let y = -half + 8, r = 0; y < half; y += 12, r++) for (let x = r % 2 ? 14 : 6; x < len; x += 16) { ctx.moveTo(x + 2.8, y); ctx.arc(x, y, 2.8, 0, Math.PI * 2); }
+      ctx.fill();
+    } else if (pattern === 'grid') {
+      ctx.lineWidth = 1.6;
+      for (let x = 0; x < len; x += 12) { ctx.moveTo(x, -half); ctx.lineTo(x, half); }
+      for (let y = -half; y < half; y += 12) { ctx.moveTo(0, y); ctx.lineTo(len, y); }
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -364,14 +464,14 @@ export function samples(i) {
   if (i.t === 'shape' || i.t === 'tape') {
     const { x1, y1, x2, y2 } = i;
     const seg = (a, b) => Array.from({ length: 17 }, (_, k) => [a[0] + (b[0] - a[0]) * k / 16, a[1] + (b[1] - a[1]) * k / 16]);
-    if (i.t === 'tape' || i.shape === 'line' || i.shape === 'arrow') return seg([x1, y1], [x2, y2]);
+    if (i.t === 'tape' || isLine(i.shape)) return seg([x1, y1], [x2, y2]);
     if (i.shape === 'ellipse') {
       return Array.from({ length: 48 }, (_, k) => {
         const a = k / 48 * Math.PI * 2;
         return [(x1 + x2) / 2 + Math.cos(a) * Math.abs(x2 - x1) / 2, (y1 + y2) / 2 + Math.sin(a) * Math.abs(y2 - y1) / 2];
       });
     }
-    const c = i.shape === 'rect' ? [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] : [[(x1 + x2) / 2, y1], [x2, y2], [x1, y2]];
+    const c = corners(i);
     return c.flatMap((p, k) => seg(p, c[(k + 1) % c.length]));
   }
   const b = bbox(i);

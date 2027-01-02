@@ -48,6 +48,10 @@ const P = {
   cards: '<rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 4h12a2 2 0 012 2v10"/>',
   letter: '<path d="M4 19L9.500 5h1L16 19M6 14h8M19 12v7M17 15.500h4"/>',
   hide: '<path d="M4 4l16 16M9.500 5.500A10 10 0 0112 5c6.500 0 10 7 10 7a17 17 0 01-3 3.700M6 7.500A17 17 0 002 12s3.500 7 10 7c1.500 0 2.900-.4 4-.9"/>',
+  calendar: '<rect x="3.500" y="5" width="17" height="15.500" rx="3"/><path d="M3.500 10h17M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8 14c1 2 2.300 3 4 3s3-1 4-3M9 9.500h.01M15 9.500h.01"/>',
+  bulb: '<path d="M9 18h6M10 21h4M8.500 15C6.800 13.800 6 12 6 10a6 6 0 0112 0c0 2-.8 3.800-2.500 5H8.500z"/>',
+  diary: '<path d="M6 3h12a1.500 1.500 0 011.500 1.500v15A1.500 1.500 0 0118 21H6a1.500 1.500 0 01-1.500-1.500v-15A1.500 1.500 0 016 3zM16 3v18M8.500 9.500c0-2 2-2 2.250-.5.25-1.500 2.250-1.500 2.250.5 0 1.500-2.250 3-2.250 3s-2.250-1.500-2.250-3z"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
 
@@ -123,7 +127,7 @@ export function popover(anchor, render) {
   layer.append(box);
   const a = anchor.getBoundingClientRect();
   document.body.append(layer);
-  const b = box.getBoundingClientRect();
+  const b = { width: box.offsetWidth, height: box.offsetHeight }; // sin la escala de la animación de entrada
   box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, a.left + a.width / 2 - b.width / 2)) + 'px';
   box.style.top = (a.bottom + b.height + 8 < innerHeight ? a.bottom + 6 : Math.max(8, a.top - b.height - 6)) + 'px';
 }
@@ -140,7 +144,7 @@ export function menu(anchor, items) {
   // Dentro de un diálogo abierto, el menú debe colgar de él para quedar encima.
   (anchor.closest('dialog') || document.body).append(layer);
   const a = anchor.getBoundingClientRect();
-  const b = box.getBoundingClientRect();
+  const b = { width: box.offsetWidth, height: box.offsetHeight }; // sin la escala de la animación de entrada
   box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, a.right - b.width)) + 'px';
   box.style.top = (a.bottom + b.height + 8 < innerHeight ? a.bottom + 4 : Math.max(8, a.top - b.height - 4)) + 'px';
 }

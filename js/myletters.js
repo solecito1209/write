@@ -1,6 +1,7 @@
 // «Mi letra»: lo que la app sabe de tu caligrafía. Sirve para corregir y para escribir texto con ella.
 import * as db from './db.js';
-import { el, modal, toast } from './ui.js';
+import { el, modal } from './ui.js';
+import { STYLES, glyphs } from './alphabet.js';
 
 const GROUPS = {
   'Minúsculas': 'abcdefghijklmnñopqrstuvwxyz',
@@ -83,7 +84,8 @@ function cell(char, onChange) {
   canvas.onpointerdown = (e) => { e.preventDefault(); canvas.setPointerCapture(e.pointerId); current = [point(e)]; draw(); };
   canvas.onpointermove = (e) => {
     if (!current) return;
-    for (const ev of e.getCoalescedEvents?.() || [e]) current.push(point(ev));
+    const all = e.getCoalescedEvents?.() || [];
+    for (const ev of all.length ? all : [e]) current.push(point(ev));
     draw();
   };
   const finish = (keep) => () => {
@@ -151,22 +153,40 @@ function glyph(char) {
   return [...base, [[cx - 7, y, 0.5]], [[cx + 7, y, 0.5]]];
 }
 
+/** Formas de una letra que has enseñado, con las mismas medidas que los alfabetos de Write. */
+export function myGlyphs(char) {
+  const own = letters.glyphs[char] || (/[a-zñ]/i.test(char) ? null : glyph(char));
+  if (!own?.length) return null;
+  const strokes = own.map((s) => s.map(([x, y]) => [x / X_HEIGHT, y / X_HEIGHT]));
+  const top = (s) => Math.min(...s.map((p) => p[1]));
+  const low = (s) => Math.max(...s.map((p) => p[1]));
+  const body = strokes.filter((s) => !strokes.some((o) => o !== s && low(s) < top(o)));
+  return [{ body, marks: strokes.filter((s) => !body.includes(s)) }];
+}
+
+// Trazos de un carácter en el estilo elegido, en las medidas de la casilla.
+function styled(char, style) {
+  if (style === 'mine') return glyph(char);
+  const form = glyphs(char, style)?.[0];
+  return form && [...form.body, ...form.marks].map((s) => s.map(([x, y]) => [x * X_HEIGHT, y * X_HEIGHT, 0.5]));
+}
+
 /**
- * Convierte texto en trazos con tu letra, renglón a renglón.
+ * Convierte texto en trazos, renglón a renglón, con tu letra o con uno de los alfabetos.
  * Devuelve { strokes, missing, rest }: caracteres sin enseñar y texto que no cupo.
  */
-export function writeText(text, { left = 90, right = 940, first, spacing, bottom, pen }) {
+export function writeText(text, { left = 90, right = 940, first, spacing, bottom, pen, style = 'mine' }) {
   const k = spacing * 0.4 / X_HEIGHT;
   const strokes = [], missing = new Set();
   const now = Date.now();
   const wobble = (amount) => (Math.random() - 0.5) * 2 * amount; // ninguna letra sale idéntica
   const measure = (word) => [...word].map((c) => {
-    const g = glyph(c);
+    const g = styled(c, style);
     if (!g) { missing.add(c); return null; }
     const b = boxOf(g);
     return { g, x0: b.x0, w: Math.max(4, b.x1 - b.x0) };
   }).filter(Boolean);
-  const gap = 9, space = 34;
+  const gap = style === 'elegant' ? 2 : 9, space = style === 'elegant' ? 26 : 34;
   let x = left, y = first;
   const lines = text.normalize('NFC').split('\n');
   for (let l = 0; l < lines.length; l++) {
@@ -194,20 +214,21 @@ export function writeText(text, { left = 90, right = 940, first, spacing, bottom
   return { strokes, missing, rest: '' };
 }
 
-/** Pide el texto. Devuelve null si se cancela o si falta enseñar la letra. */
-export async function askText() {
-  if (!ready()) {
-    const go = await modal({
-      title: 'Escribir con mi letra',
-      body: el('p', {}, 'Primero enséñale tus minúsculas a Write. Son dos minutos y solo se hace una vez.'),
-      actions: [{ label: 'Ahora no', value: false }, { label: 'Enseñar mi letra', value: true, kind: 'primary' }],
-    });
-    if (!go) return null;
-    await teachDialog();
-    if (!ready()) { toast('Aún faltan minúsculas por enseñar.'); return null; }
-  }
+/** Pide el texto y el tipo de letra. Devuelve { text, style } o null si se cancela. */
+export async function askText(style) {
   const area = el('textarea', { class: 'field area', placeholder: 'Escribe o pega el texto', 'aria-label': 'Texto' });
+  if (style === 'mine' && !ready()) style = 'round';
+  const seg = el('div', { class: 'seg' });
+  const draw = () => seg.replaceChildren(...Object.entries(STYLES).map(([key, label]) => el('button', {
+    class: key === style ? 'active' : '',
+    onclick: async () => {
+      if (key === 'mine' && !ready()) await teachDialog(); // primero hay que enseñársela
+      if (key !== 'mine' || ready()) style = key;
+      draw();
+    },
+  }, label)));
+  draw();
   setTimeout(() => area.focus(), 60);
-  const ok = await modal({ title: 'Escribir con mi letra', body: area, actions: [{ label: 'Cancelar', value: false }, { label: 'Pasar a mi letra', value: true, kind: 'primary' }] });
-  return ok && area.value.trim() ? area.value.trim() : null;
+  const ok = await modal({ title: 'Pasar texto a escritura', body: el('div', { class: 'stack' }, area, seg), actions: [{ label: 'Cancelar', value: false }, { label: 'Escribir', value: true, kind: 'primary' }] });
+  return ok && area.value.trim() ? { text: area.value.trim(), style } : null;
 }

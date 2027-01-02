@@ -5,8 +5,17 @@ App web para tomar apuntes en iPad. Sin servidor: todo se guarda en el dispositi
 ## Qué hace
 
 Cuadernos, carpetas, etiquetas y pestañas; índice, marcadores y 13 tipos de hoja; capas, elementos, tarjetas de estudio,
-audio sincronizado, importar y exportar PDF. La corrección de letra (`js/handwriting.js`) compara cada trazo con tu propia
-letra (`js/myletters.js`) y también puede escribir texto con ella. No reconoce ni lee lo escrito a mano.
+audio sincronizado, importar y exportar PDF.
+
+**Diario.** Un cuaderno de hojas sueltas con fecha, ánimo e ideas para escribir (`js/diary.js`). Cada hoja nueva lleva la fecha
+de hoy; tocándola se cambia para escribir sobre otro día. El calendario muestra los días escritos, la racha y lo que pasó un día como hoy.
+
+**Herramientas.** Al flotar, el Apple Pencil enseña la herramienta con su grosor, color y forma (`js/tips.js`). Tocar otra vez la
+herramienta activa abre sus opciones, con una muestra de cómo saldrá.
+
+**Letra bonita.** Se ajusta en *Ajustes → Tu letra*. `js/reader.js` lee las palabras en el propio dispositivo, sin conexión; `js/beautify.js` acerca cada letra a
+uno de los alfabetos de `js/alphabet.js` (o a tu letra, `js/myletters.js`) conservando tamaño y sitio. Lo que no se lee con
+seguridad solo se limpia (`js/handwriting.js`). Con el lazo también se convierte la escritura en texto.
 
 ## Probar en el PC
 
@@ -35,3 +44,12 @@ Usa la app desde el icono: sus datos son independientes de los de Safari.
 ## Terceros
 
 `vendor/pdfjs`: PDF.js de Mozilla 6.5.438 (licencia Apache 2.0).
+
+`vendor/reader/model.js`: red entrenada para Write con estas muestras de escritura, todas CC BY 4.0:
+
+- [UJI Pen Characters v2](https://archive.ics.uci.edu/dataset/177/uji+pen+characters+version+2), de F. Prat, M. J. Castro, D. Llorens, A. Marzal y J. M. Vilar (2008).
+- [PluColl](https://doi.org/10.5281/zenodo.7894283), de L. Schomaker (1994).
+- [Pen-Based Recognition of Handwritten Digits](https://archive.ics.uci.edu/dataset/81/pen+based+recognition+of+handwritten+digits), de E. Alpaydin y F. Alimoglu (1998).
+
+`vendor/reader/words.js`: palabras frecuentes en español e inglés, adaptadas de
+[FrequencyWords](https://github.com/hermitdave/FrequencyWords), de Hermit Dave (CC BY-SA 4.0).

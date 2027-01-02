@@ -1,14 +1,16 @@
 // Editor de un cuaderno: vista, historial, hojas y barra de herramientas.
 import * as db from './db.js';
-import { el, icon, iconButton, popover, toolButton, ask, menu, modal, confirmAction, toast, pickFile, spacingControl, switchRow, templatePicker } from './ui.js';
-import { TEMPLATES, drawPage, drawPaper, drawItem, spacingOf, pageCanvas, onAssetReady, preload, bbox, transform, visibleItems } from './render.js';
+import { el, icon, iconButton, popover, toolButton, ask, menu, modal, confirmAction, toast, pickFile, spacingControl, templatePicker } from './ui.js';
+import { TEMPLATES, headOf, drawPage, drawPaper, drawItem, spacingOf, pageCanvas, onAssetReady, preload, bbox, transform, visibleItems } from './render.js';
 import { settings, saveSettings } from './settings.js';
 import { exportPng, exportPdf } from './files.js';
 import { createTools, TOOL_LIST, quickOptions, panelOptions } from './tools.js';
 import { createAudio } from './audio.js';
-import { askText, teachDialog, writeText } from './myletters.js';
+import { askText, writeText } from './myletters.js';
+import { warmUp } from './beautify.js';
 import { elementsDialog } from './elements.js';
 import { cardsDialog } from './cards.js';
+import { calendarDialog, dateDialog, isDiary, moodPanel, placeFor, shortDate, stats, today } from './diary.js';
 
 export const ed = {
   nb: null, pages: [], index: 0,
@@ -17,11 +19,11 @@ export const ed = {
   get page() { return this.pages[this.index]; },
 };
 
-let onSwitch, root, stage, base, live, bctx, lctx, onExit, tools, audio;
+let onSwitch, onSettings, root, stage, base, live, bctx, lctx, onExit, tools, audio;
 const history = new Map(); // id de hoja -> { undo: [], redo: [] }
-const stacks = () => {
-  if (!history.has(ed.page.id)) history.set(ed.page.id, { undo: [], redo: [] });
-  return history.get(ed.page.id);
+const stacks = (page = ed.page) => {
+  if (!history.has(page.id)) history.set(page.id, { undo: [], redo: [] });
+  return history.get(page.id);
 };
 
 /* ---------- Dibujo en pantalla ---------- */
@@ -108,9 +110,7 @@ function drawMorph(ctx) {
 }
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const animate = (node, frames, duration = 260) => {
-  if (!reduceMotion.matches) node.animate(frames, { duration, easing: 'cubic-bezier(.2,.8,.2,1)' });
-};
+const animate = (node, frames, duration = 260, easing = 'cubic-bezier(.2,.8,.2,1)') => (reduceMotion.matches ? null : node.animate(frames, { duration, easing }));
 
 function renderBase() {
   clear(bctx);
@@ -134,8 +134,27 @@ function renderBase() {
   drawPage(bctx, ed.page, { hidden, alphaOf: audio.alphaOf(scale) });
 }
 
-function renderLive() {
+// Limpiar solo lo que cambió: en un iPad la capa viva tiene casi cuatro millones de píxeles.
+let lastArea = null;
+function clearLive() {
+  const area = morph ? null : tools.area();
+  if (area && lastArea) {
+    const k = ed.view.scale * (devicePixelRatio || 1), X = ed.view.x * (devicePixelRatio || 1), Y = ed.view.y * (devicePixelRatio || 1);
+    const box = (a) => [Math.floor(a[0] * k + X) - 2, Math.floor(a[1] * k + Y) - 2, Math.ceil(a[2] * k + X) + 2, Math.ceil(a[3] * k + Y) + 2];
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    const now = box(area);
+    lctx.clearRect(lastArea[0], lastArea[1], lastArea[2] - lastArea[0], lastArea[3] - lastArea[1]);
+    lctx.clearRect(now[0], now[1], now[2] - now[0], now[3] - now[1]);
+    lastArea = now;
+    setTransform(lctx);
+    return;
+  }
   clear(lctx);
+  lastArea = area && [0, 0, 0, 0];
+}
+
+function renderLive() {
+  clearLive();
   if (morph) drawMorph(lctx);
   tools.drawOverlay(lctx);
 }
@@ -173,12 +192,59 @@ export function zoomAt(k, sx, sy, fromX = sx, fromY = sy) {
   tools.positionOverlays();
   schedule(true);
 }
+/* Movimiento de la hoja: por tiempo y no por fotogramas, así aprovecha los hercios que tenga la pantalla. */
+let motion = 0;
+export const stopGlide = () => { cancelAnimationFrame(motion); motion = 0; };
+function glideTo(target, ms = 320) {
+  stopGlide();
+  const from = { ...ed.view }, start = performance.now(), page = ed.page;
+  if (reduceMotion.matches) ms = 1;
+  const tick = (now) => {
+    if (!ed.nb || ed.page !== page) return stopGlide();
+    const t = Math.min(1, Math.max(0, now - start) / ms), k = 1 - (1 - t) ** 4;
+    for (const key of ['scale', 'x', 'y']) ed.view[key] = from[key] + (target[key] - from[key]) * k;
+    moving();
+    tools.positionOverlays();
+    schedule(true);
+    motion = t < 1 ? requestAnimationFrame(tick) : 0;
+  };
+  motion = requestAnimationFrame(tick);
+}
+/** Al soltar, la hoja sigue un poco y frena. Si estaba ajustada, vuelve a su centro. */
+function glide(vx, vy, fitted) {
+  stopGlide();
+  const centre = (stage.clientWidth - ed.page.w * ed.view.scale) / 2;
+  if (fitted) vx = 0;
+  if (reduceMotion.matches || (Math.hypot(vx, vy) < 0.05 && !(fitted && Math.abs(ed.view.x - centre) > 1))) { if (fitted) { ed.view.x = centre; schedule(true); } return; }
+  let last = performance.now();
+  const page = ed.page;
+  const tick = (now) => {
+    if (!ed.nb || ed.page !== page) return stopGlide();
+    const dt = Math.min(40, Math.max(0, now - last));
+    last = now;
+    const y = ed.view.y, x = ed.view.x;
+    ed.view.x += vx * dt;
+    ed.view.y += vy * dt;
+    if (fitted) ed.view.x = centre + (ed.view.x - centre) * Math.exp(-dt / 70);
+    clampView();
+    if (Math.abs(ed.view.y - y) < 0.01) vy = 0;
+    const slow = Math.exp(-dt / 325);
+    vx *= slow; vy *= slow;
+    moving();
+    tools.positionOverlays();
+    schedule(true);
+    const home = !fitted || Math.abs(ed.view.x - centre) < 0.5;
+    if (Math.hypot(vx, vy) > 0.02 || !home) motion = requestAnimationFrame(tick);
+    else { if (fitted) ed.view.x = centre; motion = 0; }
+  };
+  motion = requestAnimationFrame(tick);
+}
+
 const fitScale = () => clampScale(Math.min((stage.clientWidth - 24) / ed.page.w, 1.6));
-export function fit() {
-  const w = stage.clientWidth;
-  ed.view.scale = fitScale();
-  ed.view.x = (w - ed.page.w * ed.view.scale) / 2;
-  ed.view.y = 12;
+export function fit(smooth = false) {
+  const scale = fitScale();
+  const target = { scale, x: (stage.clientWidth - ed.page.w * scale) / 2, y: 12 };
+  if (smooth === true) glideTo(target); else { stopGlide(); Object.assign(ed.view, target); }
   ed.fitted = true;
   tools.positionOverlays();
   schedule(true);
@@ -204,13 +270,13 @@ export function touch(page = ed.page) {
 }
 
 /** Toda modificación de una hoja pasa por aquí. Los objetos nunca se mutan. */
-export function commit(items, { repaint = true } = {}) {
-  const h = stacks();
-  h.undo.push(ed.page.items);
+export function commit(items, { repaint = true, page = ed.page } = {}) {
+  const h = stacks(page);
+  h.undo.push(page.items);
   if (h.undo.length > 100) h.undo.shift();
   h.redo = [];
-  ed.page.items = items;
-  touch();
+  page.items = items;
+  touch(page);
   syncState();
   schedule(repaint);
 }
@@ -235,19 +301,39 @@ export const redo = () => step('redo', 'undo');
 
 /* ---------- Hojas ---------- */
 
+// Copia de lo que se ve, para pasarla como una hoja de verdad.
+function photo() {
+  if (!base.width) return null;
+  const c = el('canvas', { class: 'turning', width: base.width, height: base.height });
+  const ctx = c.getContext('2d');
+  ctx.drawImage(base, 0, 0);
+  ctx.drawImage(ink, 0, 0);
+  c.edge = Math.max(0, ed.view.x);
+  return c;
+}
+function turnPage(old, forward) {
+  stage.querySelectorAll('.turning').forEach((n) => n.remove());
+  const sheet = forward ? old : base;
+  stage.classList.add('turn');
+  if (forward) stage.append(old); else stage.prepend(old);
+  sheet.style.transformOrigin = `${forward ? old.edge : Math.max(0, ed.view.x)}px 40%`;
+  const up = { transform: 'rotateY(-104deg) skewY(-3deg)', filter: 'brightness(.72)' }, flat = { transform: 'none', filter: 'none' };
+  const run = animate(sheet, forward ? [flat, up] : [up, flat], 480, forward ? 'cubic-bezier(.45,.05,.55,.95)' : 'cubic-bezier(.2,.75,.25,1)');
+  const end = () => { old.remove(); if (!stage.querySelector('.turning')) stage.classList.remove('turn'); };
+  if (run) run.onfinish = run.oncancel = end; else end();
+}
+
 export function showPage(i, { keepView = false } = {}) {
   tools.reset();
   morph = null;
   const before = ed.index;
+  const turned = reduceMotion.matches || before === i ? null : photo();
   ed.index = Math.max(0, Math.min(ed.pages.length - 1, i));
   ed.nb.lastPage = ed.index;
   db.saveSoon('notebooks', ed.nb);
   syncBar();
   if (keepView) schedule(true); else fit();
-  if (ed.index !== before) {
-    const from = ed.index > before ? 70 : -70;
-    animate(stage, [{ opacity: 0, transform: `translateX(${from}px)` }, { opacity: 1, transform: 'none' }]);
-  }
+  if (turned && ed.index !== before) turnPage(turned, ed.index > before);
   preload(ed.page).then(() => schedule(true));
 }
 
@@ -256,12 +342,63 @@ const blankLike = (p) => ({
   template: p.pdf ? 'blank' : p.template, paperColor: p.paperColor, spacing: p.spacing, items: [],
 });
 
+/* ---------- Diario ---------- */
+
+// La primera hoja de un día lleva el encabezado grande; las demás, uno fino.
+const dated = (date) => ({ ...blankLike(ed.page), date, tint: ed.nb.cover.color, cont: ed.pages.some((p) => p.date === date) || undefined });
+/** Añade una hoja suelta con la fecha que se pida y la abre. */
+function addDay(date = today()) {
+  const page = dated(date), at = placeFor(ed.pages, date);
+  insertPage(page, at);
+  showPage(at);
+}
+function openDay(date) {
+  const at = ed.pages.findIndex((p) => p.date === date);
+  if (at >= 0) showPage(at); else addDay(date);
+}
+/** Cambia el día de una hoja y la lleva a su sitio. */
+async function changeDate(page = ed.page) {
+  const date = await dateDialog(page.date || today());
+  if (!date || date === page.date || !ed.nb) return;
+  const current = ed.page;
+  const before = { date: page.date, cont: page.cont, at: ed.pages.indexOf(page) };
+  const put = (next, at) => {
+    const from = ed.pages.indexOf(page);
+    if (from < 0) return;
+    for (const list of [ed.pages, ed.nb.pageIds]) list.splice(from, 1);
+    Object.assign(page, next);
+    at ??= placeFor(ed.pages, page.date);
+    ed.pages.splice(at, 0, page);
+    ed.nb.pageIds.splice(at, 0, page.id);
+    ed.index = ed.nb.lastPage = Math.max(0, ed.pages.indexOf(current));
+    touch(page);
+    syncBar();
+    schedule(true);
+  };
+  // Con algo escrito, el encabezado no cambia de tamaño para no tapar la tinta.
+  put({ date, cont: page.items.length ? page.cont : ed.pages.some((p) => p !== page && p.date === date) || undefined });
+  toast(`Ahora es del ${shortDate(date)}`, 'Deshacer', () => ed.nb && put({ date: before.date, cont: before.cont }, before.at));
+}
+const openMood = (anchor) => {
+  const page = ed.page;
+  moodPanel(anchor, () => page, (change) => { Object.assign(page, change); touch(page); schedule(true); });
+};
+async function openCalendar() {
+  const date = await calendarDialog(ed.pages, ed.page.date);
+  if (date && ed.nb) openDay(date);
+}
+/** Si hoy aún no tiene hoja, la ofrece sin interrumpir. */
+export function offerToday() {
+  if (isDiary(ed.nb) && !ed.reading && !ed.pages.some((p) => p.date === today())) toast('Hoy aún no tiene hoja', 'Añadirla', () => isDiary(ed.nb) && addDay());
+}
+
 function insertPage(page, at) {
   ed.pages.splice(at, 0, page);
   ed.nb.pageIds.splice(at, 0, page.id);
   touch(page);
 }
 export function addPage(at = ed.index + 1) {
+  if (isDiary(ed.nb)) return addDay(); // siempre con la fecha de hoy
   insertPage(blankLike(ed.page), at);
   showPage(at);
 }
@@ -320,8 +457,9 @@ function pagesDialog(view = 'all') {
       pageCanvas(p, 260).then((c) => holder.append(c));
       return el('figure', { class: i === ed.index ? 'current' : '' }, holder,
         el('figcaption', {},
-          el('span', {}, `${i + 1}`, p.bookmark && el('i', { class: 'mark', html: icon('bookmark') }), p.title && el('small', {}, p.title)),
+          el('span', {}, p.date ? shortDate(p.date) : `${i + 1}`, p.bookmark && el('i', { class: 'mark', html: icon('bookmark') }), p.title && el('small', {}, p.title)),
           iconButton('more', 'Opciones de hoja', (e) => menu(e.currentTarget, [
+            p.date && { icon: 'calendar', label: 'Cambiar fecha', run: () => changeDate(p).then(draw) },
             { icon: 'text', label: 'Poner título', run: () => rename(p, i) },
             { icon: 'plus', label: 'Añadir hoja después', run: () => { addPage(i + 1); draw(); } },
             { icon: 'copy', label: 'Duplicar', run: () => { insertPage({ ...p, id: db.uid() }, i + 1); showPage(i + 1); draw(); } },
@@ -414,23 +552,23 @@ export async function insertElement() {
   if (items && ed.nb) place(items);
 }
 
-async function writeWithMyLetter() {
-  const text = await askText();
+async function writeFromText() {
+  const { text, style } = await askText(settings.handwriting.style) || {};
   if (!text || !ed.nb) return;
   const spacing = spacingOf(ed.page);
   const ruled = ['lines', 'narrow'].includes(ed.page.template) && !ed.page.pdf;
   // Empieza debajo de lo último escrito, apoyado en el renglón.
-  const end = Math.max(0, ...visibleItems(ed.page).map((i) => { const b = bbox(i); return b.y + b.h; }));
+  const end = Math.max(headOf(ed.page), ...visibleItems(ed.page).map((i) => { const b = bbox(i); return b.y + b.h; }));
   const first = 100 + Math.max(1, Math.ceil((end - 100) / spacing) + (end ? 1 : 0)) * spacing - (ruled ? 2 : 0);
   if (first > ed.page.h - 30) return toast('No queda espacio en esta hoja. Añade una y prueba otra vez.');
-  const { strokes, missing, rest } = writeText(text, { first, spacing, bottom: ed.page.h - 30, pen: settings.pen });
-  if (!strokes.length) return toast('Enséñale esas letras a Write en «Corrección de letra».');
+  const { strokes, missing, rest } = writeText(text, { first, spacing, bottom: ed.page.h - 30, pen: settings.pen, style });
+  if (!strokes.length) return toast('Ese texto no tiene letras que se puedan escribir.');
   if (ed.layer) strokes.forEach((s) => { s.layer = ed.layer; });
   commit([...ed.page.items, ...strokes]);
   setTool('lasso');
   tools.select(strokes);
   if (rest) toast('No cupo todo el texto en la hoja.');
-  else if (missing.size) toast('Sin enseñar todavía: ' + [...missing].join(' '));
+  else if (missing.size) toast('Sin escribir: ' + [...missing].join(' '));
 }
 
 async function addImage() {
@@ -501,7 +639,9 @@ function syncState() {
   bar.mode.setAttribute('aria-label', bar.mode.title);
   bar.undo.disabled = !stacks().undo.length;
   bar.redo.disabled = !stacks().redo.length;
-  bar.label.textContent = `${ed.index + 1} / ${ed.pages.length}`;
+  const diary = isDiary(ed.nb);
+  root.classList.toggle('diary', diary);
+  bar.label.textContent = diary && ed.page.date ? shortDate(ed.page.date) : `${ed.index + 1} / ${ed.pages.length}`;
   bar.prev.disabled = ed.index === 0;
   bar.layer.hidden = !ed.layer && !ed.page.hiddenLayers?.length;
   bar.layer.textContent = LAYERS[ed.layer];
@@ -510,24 +650,23 @@ export function syncBar() {
   if (!ed.nb) return;
   syncState();
   bar.options.replaceChildren(...quickOptions(refreshTool, openPanel));
+  if (shownTool && shownTool !== settings.tool) slidePill(bar.tools[shownTool], bar.tools[settings.tool]);
   if (shownTool !== settings.tool) animate(bar.options, [{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], 220);
   shownTool = settings.tool;
 }
 
-function handwritingDialog() {
-  const h = settings.handwriting;
-  const toggle = (key, label, hint) => switchRow(label, hint, h[key], (v) => { h[key] = v; saveSettings(); });
-  const wait = el('select', { 'aria-label': 'Cuándo corregir la letra' },
-    [[1000, 'Tras 1 s sin escribir'], [1500, 'Tras 1,5 s sin escribir'], [2000, 'Tras 2 s sin escribir'], [3000, 'Tras 3 s sin escribir'], [0, 'Solo al cambiar de renglón']]
-      .map(([v, label]) => el('option', { value: v }, label)));
-  wait.value = h.wait;
-  wait.onchange = () => { h.wait = +wait.value; saveSettings(); };
-  modal({ title: 'Corrección de letra', body: el('div', { class: 'stack' },
-    toggle('smooth', 'Embellecer la forma', 'Quita el temblor y redondea o endereza los trazos.'),
-    el('button', { class: 'btn', onclick: teachDialog }, el('span', { html: icon('letter') }), 'Enseñar mi letra'),
-    toggle('align', 'Ordenar renglones y tamaños', 'Asienta las letras en la línea y las iguala.'),
-    el('h4', {}, 'Cuándo se corrige'), wait,
-    el('small', {}, 'Si no te gusta un cambio, toca Deshacer.')) });
+// El color de la herramienta activa viaja de un botón a otro.
+function slidePill(from, to) {
+  const row = to?.parentElement;
+  if (!from || !row || reduceMotion.matches) return;
+  const a = from.querySelector('i'), b = to.querySelector('i');
+  const at = (n) => { const r = n.getBoundingClientRect(), o = row.getBoundingClientRect(); return [r.left - o.left + row.scrollLeft, r.top - o.top, r.width, r.height]; };
+  const [x0] = at(a), [x1, y, w, h] = at(b);
+  const pill = el('span', { class: 'pill', style: `left:${x1}px;top:${y}px;width:${w}px;height:${h}px;background:${getComputedStyle(to).getPropertyValue('--tc')}` });
+  row.append(pill);
+  b.classList.add('landing');
+  const reachX = x0 - x1, run = pill.animate([{ transform: `translateX(${reachX}px)` }, { transform: `translateX(${reachX * 0.35}px) scaleX(${1 + Math.min(0.9, Math.abs(reachX) / 180)})`, offset: 0.4 }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.3,.9,.3,1)' });
+  run.onfinish = run.oncancel = () => { pill.remove(); b.classList.remove('landing'); };
 }
 
 function build() {
@@ -541,7 +680,7 @@ function build() {
   bar.options = el('div', { class: 'options' });
   bar.layer = el('button', { class: 'zoom-label', title: 'Capas', hidden: true, onclick: layersDialog });
   bar.tabs = el('nav', { class: 'tabs', 'aria-label': 'Cuadernos abiertos' });
-  bar.zoom = el('button', { class: 'zoom-label', title: 'Ajustar a la pantalla', 'aria-label': 'Ajustar a la pantalla', onclick: () => fit() });
+  bar.zoom = el('button', { class: 'zoom-label', title: 'Ajustar a la pantalla', 'aria-label': 'Ajustar a la pantalla', onclick: () => fit(true) });
   bar.title = el('button', {
     class: 'title', title: 'Cambiar nombre', onclick: async () => {
       const name = await ask('Nombre del cuaderno', ed.nb.title);
@@ -557,8 +696,8 @@ function build() {
 
   const more = iconButton('more', 'Más opciones', (e) => menu(e.currentTarget, [
     { icon: 'book', label: 'Papel y renglones', run: templateDialog },
-    { icon: 'wand', label: 'Corrección de letra', run: handwritingDialog },
-    { icon: 'letter', label: 'Escribir con mi letra', run: writeWithMyLetter },
+    ed.page.date && { icon: 'calendar', label: 'Cambiar fecha de la hoja', run: () => changeDate() },
+    { icon: 'letter', label: 'Pasar texto a escritura', run: writeFromText },
     { icon: 'star', label: 'Elementos y pegatinas', run: insertElement },
     { icon: 'layers', label: 'Capas', run: layersDialog },
     { icon: 'cards', label: 'Tarjetas de estudio', run: () => cardsDialog(ed.nb) },
@@ -567,6 +706,7 @@ function build() {
     { icon: 'image', label: 'Exportar hoja como imagen', run: () => exportPng(ed.nb, ed.page, ed.index) },
     { icon: 'share', label: 'Exportar cuaderno en PDF', run: () => exportPdf(ed.nb, ed.pages) },
     { icon: 'mic', label: 'Grabaciones', run: () => audio.list() },
+    { icon: 'gear', label: 'Ajustes y tu letra', run: () => onSettings() },
     { icon: 'eraser', label: 'Borrar toda la hoja', danger: true, run: () => { tools.reset(); commit([]); toast('Hoja borrada', 'Deshacer', undo); } },
   ]));
 
@@ -582,7 +722,9 @@ function build() {
     el('header', { class: 'topbar' },
       iconButton('back', 'Volver a mis apuntes', () => onExit()),
       bar.title,
-      el('div', { class: 'group' }, bar.undo, bar.redo, bar.audio, bar.mode, iconButton('pages', 'Hojas', () => pagesDialog()), iconButton('plus', 'Añadir hoja', () => addPage(), 'add-page'), more)),
+      el('div', { class: 'group' }, bar.undo, bar.redo, bar.audio, bar.mode,
+        iconButton('smile', 'Ánimo e ideas', (e) => openMood(e.currentTarget), 'for-diary'), iconButton('calendar', 'Calendario', openCalendar, 'for-diary'),
+        iconButton('pages', 'Hojas', () => pagesDialog(), 'all-pages'), iconButton('plus', 'Añadir hoja', () => addPage(), 'add-page'), more)),
     bar.tabs,
     el('div', { class: 'toolrow' },
       el('div', { class: 'tools' }, toolButtons, el('span', { class: 'sep' }), bar.ruler),
@@ -593,13 +735,14 @@ function build() {
       audio.player));
 }
 
-export function initEditor(node, exit, change) {
+export function initEditor(node, exit, change, openSettings) {
+  onSettings = openSettings;
   root = node;
   onExit = exit;
   onSwitch = change;
   audio = createAudio(ed, { schedule, syncBar, showPage });
   build();
-  tools = createTools(ed, { stage, schedule, commit, undo, redo, zoomAt, clampView, fit, showPage, nextPage, syncBar, paintOnTop, setTool, touch, drawNow, morph: startMorph, swapTool, viewKey, clearInk, inkContext });
+  tools = createTools(ed, { stage, schedule, commit, undo, redo, zoomAt, clampView, fit, glide, stopGlide, swapBack: () => setTool(previousTool === settings.tool ? 'pen' : previousTool), showPage, nextPage, syncBar, paintOnTop, setTool, touch, changeDate, drawNow, morph: startMorph, swapTool, viewKey, clearInk, inkContext });
   new ResizeObserver(resize).observe(stage);
   onAssetReady(() => { if (ed.nb) schedule(true); });
   addEventListener('keydown', (e) => {
@@ -641,6 +784,7 @@ export async function openEditor(id) {
   Object.assign(ed, { nb, pages, layer: 0, index: Math.min(nb.lastPage || 0, pages.length - 1), selection: null, action: null, ruler: null, fitted: true,
     // En un celular se abre para repasar; con un toque se pasa a editar.
     reading: Math.min(screen.width, screen.height) < 600 });
+  if (isDiary(nb)) pages.forEach((p) => { p.date ||= today(); p.tint = nb.cover.color; });
   bar.title.textContent = nb.title;
   root.style.setProperty('--nb', nb.cover.color);
   await syncTabs();
@@ -648,13 +792,17 @@ export async function openEditor(id) {
   await new Promise(requestAnimationFrame); // espera a que la pantalla tenga tamaño
   resize();
   showPage(ed.index);
+  offerToday();
+  if (settings.handwriting.smooth && settings.handwriting.style !== 'none') setTimeout(warmUp, 600);
   return true;
 }
 
 export async function closeEditor() {
   if (!ed.nb) return;
   tools.reset();
+  await tools.settled(); // la última palabra puede estar corrigiéndose
   await audio.stop();
+  if (isDiary(ed.nb)) { ed.nb.diary = stats(ed.pages); db.saveSoon('notebooks', ed.nb); }
   await db.flush();
   history.clear();
   ed.nb = null;

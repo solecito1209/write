@@ -1,11 +1,13 @@
 // Herramientas y entrada: Apple Pencil, dedos y ratón.
-import { el, icon, iconButton, toolButton, menu } from './ui.js';
-import { drawSegments, inkColor, penWidth, drawItem, bbox, spacingOf, samples, transform, visibleItems, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
+import { el, icon, iconButton, toolButton, menu, toast } from './ui.js';
+import { drawSegments, drawItem, headOf, FONTS, PAPERS, bbox, spacingOf, samples, transform, visibleItems, inPolygon, distToSegment, recognize, textHeight, INK } from './render.js';
 import * as db from './db.js';
 import { settings, saveSettings } from './settings.js';
 import { improve, ruleFor } from './handwriting.js';
 import { saveElement } from './elements.js';
 import { letterModel, memory, remember } from './myletters.js';
+import { beautify, toText } from './beautify.js';
+import { drawTip, tipReach } from './tips.js';
 
 export const TOOL_LIST = [
   ['pen', 'Pluma', 'Pluma'], ['highlighter', 'Resaltador', 'Resaltar'], ['eraser', 'Borrador', 'Borrar'],
@@ -24,7 +26,7 @@ let hooks; // se rellena en createTools
 
 const SIZES = {
   pen: [[2, 3.5, 6], 1, 20, 0.5], highlighter: [[16, 24, 36], 8, 60, 1], eraser: [[8, 16, 32], 4, 60, 1],
-  shape: [[2, 3.5, 6], 1, 20, 0.5], text: [[20, 28, 44], 12, 90, 2], tape: [[24, 36, 54], 14, 90, 2],
+  shape: [[2, 3.5, 6], 1, 20, 0.5], text: [[20, 28, 44], 12, 90, 2], tape: [[24, 36, 54], 14, 90, 2], sticky: [[20, 26, 34], 14, 60, 2],
 };
 const quickKey = (tool) => ({ pen: 'ink', shape: 'ink', text: 'ink', highlighter: 'highlighter' })[tool];
 const FIXED = { sticky: STICKIES, tape: TAPES, laser: ['#ff2d55', '#0a84ff', '#30d158'] };
@@ -60,12 +62,38 @@ export function quickOptions(refresh, more) {
   return out;
 }
 
+/** Muestra, sobre el papel de la hoja, cómo sale la herramienta con los ajustes que tiene. */
+function preview(tool) {
+  const o = settings[tool], W = 300, H = 74;
+  const canvas = el('canvas', { class: 'tool-preview', width: W * 3, height: H * 3, 'aria-hidden': 'true' });
+  const draw = (now = {}) => {
+    const v = { ...o, ...now }, ctx = canvas.getContext('2d'), page = { paperColor: hooks.paper() };
+    ctx.setTransform(3, 0, 0, 3, 0, 0);
+    ctx.fillStyle = PAPERS[page.paperColor] || PAPERS.white;
+    ctx.fillRect(0, 0, W, H);
+    const wave = (n, a) => Array.from({ length: n }, (_, k) => { const t = k / (n - 1); return [26 + t * (W - 52), H / 2 + Math.sin(t * Math.PI * 3) * a * (1 - t * 0.35), 0.12 + 0.8 * Math.sin(t * Math.PI) ** 1.3]; });
+    if (tool === 'pen') drawItem(ctx, { ...v, t: 'stroke', tool, pen: v.kind, points: wave(70, 20) }, page);
+    else if (tool === 'highlighter') {
+      drawItem(ctx, { t: 'text', text: 'Lo importante', size: 26, color: INK, x: 62, y: 20, w: 220 }, page);
+      drawItem(ctx, { ...v, t: 'stroke', tool, points: v.straight ? [[46, H / 2, 0.5], [W - 46, H / 2, 0.5]] : wave(40, 3) }, page);
+    } else if (tool === 'shape') {
+      const flat = ['line', 'arrow', 'double'].includes(v.kind);
+      drawItem(ctx, { ...v, t: 'shape', shape: v.kind, x1: flat ? 60 : 110, y1: flat ? 50 : 12, x2: flat ? W - 60 : 190, y2: flat ? 24 : H - 12 }, page);
+    } else if (tool === 'tape') drawItem(ctx, { ...v, t: 'tape', x1: 40, y1: H / 2, x2: W - 40, y2: H / 2 }, page);
+    else if (tool === 'text') drawItem(ctx, { ...v, t: 'text', text: 'Así se verá', size: Math.min(v.size, 44), x: 20, y: H / 2 - Math.min(v.size, 44) * 0.6, w: W - 40 }, page);
+  };
+  draw();
+  return { canvas, draw };
+}
+
 /** El resto de ajustes: se abre tocando de nuevo la herramienta activa. */
 export function panelOptions(refresh) {
   const { tool, o, set, swatch, dots } = helpers(refresh);
+  const show = ['pen', 'highlighter', 'shape', 'tape', 'text'].includes(tool) ? preview(tool) : null;
   const seg = (key, entries) => el('div', { class: 'seg' }, entries.map(([v, label]) =>
     el('button', { class: o[key] === v ? 'active' : '', onclick: () => set(key, v) }, label)));
-  const chip = (key, label) => el('button', { class: 'chip' + (o[key] ? ' active' : ''), onclick: () => set(key, !o[key]) }, label);
+  const chip = (key, label) => el('button', { class: 'chip' + (o[key] ? ' active' : ''), 'aria-pressed': String(Boolean(o[key])), onclick: () => set(key, !o[key]) }, label);
+  const chips = (...list) => el('div', { class: 'chip-row' }, list);
   const colors = () => {
     const list = tool === 'highlighter' ? HIGHLIGHTS : settings.colors;
     const picker = el('input', { type: 'color', value: o.color, 'aria-label': 'Color personalizado' });
@@ -73,25 +101,53 @@ export function panelOptions(refresh) {
     return el('div', { class: 'swatches' }, list.map((c) => swatch(c, () => set('color', c))),
       el('label', { class: 'swatch custom' + (list.includes(o.color) ? '' : ' active'), style: `--c:${shown(o.color)}` }, picker));
   };
-  const slider = () => {
-    const [, min, max, step] = SIZES[tool];
-    const range = el('input', { type: 'range', min, max, step, value: o.size, 'aria-label': 'Grosor' });
-    range.onchange = () => set('size', +range.value);
-    return el('div', { class: 'sizes' }, dots(), range);
+  const plain = (list) => el('div', { class: 'swatches' }, list.map((c) => swatch(c, () => set('color', c))));
+  // Control con nombre y valor: la muestra cambia mientras se arrastra.
+  const range = (key, label, [min, max, step], say) => {
+    const value = el('output', {}, say(o[key]));
+    const input = el('input', { type: 'range', min, max, step, value: o[key], 'aria-label': label });
+    input.oninput = () => { value.textContent = say(+input.value); show?.draw({ [key]: +input.value }); };
+    input.onchange = () => set(key, +input.value);
+    return el('label', { class: 'slider' }, el('span', {}, label), input, value);
   };
+  const percent = (v) => Math.round(v * 100) + ' %';
+  const size = (label = 'Grosor') => range('size', label, SIZES[tool].slice(1), (v) => String(v).replace('.', ','));
   const hint = (text) => el('small', {}, text);
-  switch (tool) {
-    case 'pen': return [seg('kind', [['fountain', 'Estilográfica'], ['ball', 'Bolígrafo'], ['brush', 'Pincel'], ['pencil', 'Lápiz']]), colors(), slider()];
-    case 'highlighter': return [colors(), slider(), chip('straight', 'Línea recta')];
-    case 'eraser': return [seg('mode', [['stroke', 'Trazo entero'], ['pixel', 'Precisión']]), slider(), chip('onlyHighlighter', 'Solo resaltador')];
-    case 'shape': return [seg('kind', [['line', 'Línea'], ['arrow', 'Flecha'], ['rect', 'Rectángulo'], ['ellipse', 'Elipse'], ['triangle', 'Triángulo']]), colors(), slider(), chip('fill', 'Relleno')];
-    case 'text': return [colors(), slider(), hint('Toca la hoja para escribir.')];
-    case 'sticky': return [el('div', { class: 'swatches' }, STICKIES.map((c) => swatch(c, () => set('color', c)))), hint('Toca la hoja para pegar una nota.')];
-    case 'tape': return [el('div', { class: 'swatches' }, TAPES.map((c) => swatch(c, () => set('color', c)))), slider(), hint('Toca una cinta para ver lo que tapa.')];
-    case 'laser': return [el('div', { class: 'swatches' }, FIXED.laser.map((c) => swatch(c, () => set('color', c)))), hint('No deja marca.')];
-    case 'lasso': return [hint('Rodea algo para moverlo o cambiarlo.')];
-    default: return [];
-  }
+  const body = {
+    pen: () => [seg('kind', [['fountain', 'Estilográfica'], ['ball', 'Bolígrafo'], ['brush', 'Pincel'], ['pencil', 'Lápiz']]), colors(), size(),
+      ['fountain', 'brush'].includes(o.kind) && range('press', 'Presión', [0, 1.5, 0.1], percent),
+      range('steady', 'Pulso firme', [0, 1, 0.1], (v) => (v ? percent(v) : 'No')), savedPens(o, refresh)],
+    highlighter: () => [seg('tip', [['round', 'Punta redonda'], ['chisel', 'Punta plana']]), colors(), size(), range('alpha', 'Intensidad', [0.2, 0.8, 0.05], percent), chips(chip('straight', 'Línea recta'))],
+    eraser: () => [seg('mode', [['stroke', 'Trazo entero'], ['pixel', 'Precisión']]), size('Tamaño'), chips(chip('onlyHighlighter', 'Solo resaltador'), chip('back', 'Volver al terminar')), hint('«Volver al terminar» recupera la herramienta anterior al levantar el lápiz.')],
+    shape: () => [seg('kind', [['line', 'Línea'], ['arrow', 'Flecha'], ['double', 'Doble flecha'], ['rect', 'Rectángulo'], ['ellipse', 'Elipse'], ['triangle', 'Triángulo'], ['diamond', 'Rombo'], ['hexagon', 'Hexágono'], ['star', 'Estrella']]), colors(), size(),
+      seg('dash', [['solid', 'Continua'], ['dashed', 'Rayas'], ['dotted', 'Puntos']]),
+      !['line', 'arrow', 'double'].includes(o.kind) && seg('fill', [[false, 'Sin relleno'], [true, 'Suave'], ['solid', 'Sólido']]),
+      chips(chip('regular', 'Medidas exactas')), hint('Líneas cada 15° y formas con lados iguales.')],
+    text: () => [seg('font', [['plain', 'Normal'], ['rounded', 'Redonda'], ['serif', 'Clásica'], ['mono', 'Máquina']]), colors(), size('Tamaño'),
+      seg('align', [['left', 'Izquierda'], ['center', 'Centro'], ['right', 'Derecha']]), chips(chip('bold', 'Negrita')), hint('Toca la hoja para escribir.')],
+    sticky: () => [plain(STICKIES), size('Letra'), hint('Toca la hoja para pegar una nota.')],
+    tape: () => [seg('pattern', [['stripes', 'Rayas'], ['dots', 'Lunares'], ['grid', 'Cuadros'], ['plain', 'Lisa']]), plain(TAPES), size('Ancho'), hint('Toca una cinta para ver lo que tapa.')],
+    laser: () => [seg('mode', [['trail', 'Con rastro'], ['dot', 'Solo punto']]), plain(FIXED.laser), o.mode === 'trail' && seg('fade', [[700, 'Breve'], [1800, 'Medio'], [4000, 'Largo']]), hint('No deja marca.')],
+    lasso: () => [seg('mode', [['free', 'A mano'], ['rect', 'Rectángulo']]), seg('only', [['all', 'Todo'], ['ink', 'Solo escritura'], ['marks', 'Solo resaltado'], ['rest', 'Solo objetos']]), hint('Rodea algo para moverlo o cambiarlo.')],
+  }[tool];
+  return [show?.canvas, ...(body?.() || [])].filter(Boolean);
+}
+
+/** Plumas guardadas: tipo, color, grosor y presión en un toque. */
+function savedPens(o, refresh) {
+  const KEYS = ['kind', 'color', 'size', 'press', 'steady'];
+  const now = Object.fromEntries(KEYS.map((k) => [k, o[k]]));
+  const same = (p) => KEYS.every((k) => p[k] === now[k]);
+  const done = () => { saveSettings(); refresh(); };
+  const known = settings.pens.some(same);
+  return el('div', { class: 'saved-pens' }, settings.pens.map((p) => {
+    const c = el('canvas', { width: 132, height: 84 }), ctx = c.getContext('2d');
+    ctx.scale(3, 3);
+    drawItem(ctx, { ...p, t: 'stroke', tool: 'pen', pen: p.kind, size: Math.min(p.size, 9), points: Array.from({ length: 24 }, (_, i) => [7 + i * 1.3, 14 + Math.sin(i / 23 * Math.PI * 2) * 7, 0.2 + 0.6 * Math.sin(i / 23 * Math.PI)]) }, { paperColor: hooks.paper() });
+    return el('button', { class: 'saved-pen' + (same(p) ? ' active' : ''), style: `background:${PAPERS[hooks.paper()] || PAPERS.white}`, 'aria-label': 'Usar pluma guardada', onclick: () => { Object.assign(o, p); done(); } }, c);
+  }), known
+    ? el('button', { class: 'chip', onclick: () => { settings.pens = settings.pens.filter((p) => !same(p)); done(); } }, 'Quitar')
+    : settings.pens.length < 5 && el('button', { class: 'chip', onclick: () => { settings.pens = [...settings.pens, now]; done(); } }, '+ Guardar pluma'));
 }
 
 /* ---------- Motor ---------- */
@@ -103,7 +159,10 @@ export function createTools(ed, app) {
   let editing = null; // cuadro de texto abierto
   let selectionBar = null;
 
-  const screen = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  // Dónde está la hoja en la pantalla se mide al empezar cada gesto, no en cada punto.
+  let frame = { left: 0, top: 0 };
+  const place = () => { frame = stage.getBoundingClientRect(); };
+  const screen = (e) => [e.clientX - frame.left, e.clientY - frame.top];
   const round = (n) => Math.round(n * 10) / 10;
   const toPoint = (e) => {
     const [sx, sy] = screen(e);
@@ -115,62 +174,22 @@ export function createTools(ed, app) {
   // Lo nuevo va a la capa en la que se está escribiendo.
   const append = (item) => app.commit([...ed.page.items, { ...item, layer: ed.layer || undefined }]);
 
-  /* ----- Punta del lápiz al flotar: con el tamaño y color con que va a salir ----- */
-  function drawTip(ctx, [x, y]) {
-    const tool = settings.tool, o = settings[tool], px = 1 / ed.view.scale;
-    if (!o && tool !== 'lasso') return;
-    const color = o?.color ? inkColor(o.color, ed.page) : '#7a4df0';
-    const circle = (r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); };
-    ctx.save();
-    ctx.fillStyle = color;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5 * px;
-    if (tool === 'pen') {
-      ctx.globalAlpha = o.kind === 'pencil' ? 0.72 : 1;
-      circle(penWidth({ pen: o.kind, size: o.size }, 0.5) / 2);
-      ctx.fill();
-    } else if (tool === 'highlighter') {
-      ctx.globalAlpha = 0.45;
-      circle(o.size / 2);
-      ctx.fill();
-    } else if (tool === 'eraser') {
-      ctx.fillStyle = '#ffffff99';
-      ctx.strokeStyle = '#6b6b75';
-      circle(o.size);
-      ctx.fill();
-      ctx.stroke();
-    } else if (tool === 'shape') {
-      circle(o.size / 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(x - 12 * px, y); ctx.lineTo(x + 12 * px, y);
-      ctx.moveTo(x, y - 12 * px); ctx.lineTo(x, y + 12 * px);
-      ctx.stroke();
-    } else if (tool === 'text') {
-      const h = o.size / 2, w = o.size / 6;
-      ctx.beginPath();
-      ctx.moveTo(x - w, y - h); ctx.lineTo(x + w, y - h);
-      ctx.moveTo(x, y - h); ctx.lineTo(x, y + h);
-      ctx.moveTo(x - w, y + h); ctx.lineTo(x + w, y + h);
-      ctx.stroke();
-    } else if (tool === 'sticky') {
-      ctx.globalAlpha = 0.7;
-      ctx.fillRect(x, y, 40, 40);
-    } else if (tool === 'tape') {
-      ctx.globalAlpha = 0.7;
-      ctx.fillRect(x - o.size / 2, y - o.size / 2, o.size, o.size);
-    } else if (tool === 'laser') {
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 16;
-      circle(7 * px);
-      ctx.fill();
-    } else {
-      ctx.setLineDash([5 * px, 4 * px]);
-      circle(12 * px);
-      ctx.stroke();
+  /* ----- Punta del lápiz al flotar: con la forma, el tamaño y el color con que va a salir ----- */
+  function tip(ctx) {
+    const { at, born, lean } = ed.hover, tool = settings.tool, o = settings[tool];
+    if (tool === 'eraser') { // lo que se va a borrar se ve antes de tocar
+      const reach = o.size;
+      for (const i of visibleItems(ed.page)) {
+        if (!erasable(i)) continue;
+        const b = bbox(i);
+        if (at[0] < b.x - reach || at[0] > b.x + b.w + reach || at[1] < b.y - reach || at[1] > b.y + b.h + reach) continue;
+        const pts = samples(i), r = reach + i.size / 2;
+        if (o.mode === 'stroke' && pts.some((p, j) => distToSegment(at[0], at[1], p, pts[j + 1] || p) <= r)) drawItem(ctx, { ...i, color: '#ff4d6d' }, ed.page);
+      }
     }
-    ctx.restore();
+    if (drawTip(ctx, { at, tool, o, page: ed.page, scale: ed.view.scale, born, lean })) app.schedule();
   }
+  const erasable = (i) => ['stroke', 'shape', 'tape'].includes(i.t) && !(settings.eraser.onlyHighlighter && i.tool !== 'highlighter');
 
   /* ----- Regla ----- */
   const RULER_H = 90;
@@ -252,19 +271,54 @@ export function createTools(ed, app) {
     const { smooth: soften, align } = settings.handwriting;
     const changes = improved(strokes, { soften, align });
     remember(strokes.map((s) => changes.get(s) || s));
-    if (!changes.size) return;
-    app.commit(ed.page.items.map((i) => changes.get(i) || i), { repaint: false });
-    app.morph([...changes]);
+    const page = ed.page;
+    busy = busy.then(async () => {
+      const final = await prettier(strokes, changes, soften, ruleFor(page));
+      // Mientras se leía pudo deshacerse o borrarse algo: solo se cambia lo que sigue en la hoja.
+      const pairs = [...final].filter(([s]) => page.items.includes(s));
+      if (!pairs.length) return;
+      const swap = new Map(pairs);
+      app.commit(page.items.flatMap((i) => swap.get(i) || [i]), { repaint: false, page });
+      if (page === ed.page) app.morph(pairsOf(swap));
+    }).catch((err) => console.error('Corrección', err));
   }
+  let busy = Promise.resolve();
+  /** Lee las letras y las lleva al estilo elegido. Si el lector falla, queda la corrección básica. */
+  async function prettier(strokes, changes, soften, spacing) {
+    const out = new Map([...changes].map(([s, n]) => [s, [n]]));
+    const { style, amount } = settings.handwriting;
+    if (!soften || style === 'none' || !amount) return out;
+    const clean = strokes.map((s) => changes.get(s) || s);
+    try {
+      const nicer = await beautify(clean, { style, amount, spacing, raw: strokes });
+      strokes.forEach((s, i) => { const n = nicer.get(clean[i]); if (n) out.set(s, n); });
+    } catch (err) { console.error('Lector', err); }
+    return out;
+  }
+  // Un trazo que desaparece se funde con el nuevo más cercano.
+  const pairsOf = (swap) => {
+    const fresh = [...swap.values()].flat();
+    const mid = (s) => { const b = bbox(s); return [b.x + b.w / 2, b.y + b.h / 2]; };
+    return [...swap].flatMap(([from, list]) => {
+      if (list.length) return list.map((to) => [from, to]);
+      const [x, y] = mid(from);
+      const to = fresh.reduce((a, s) => { const [p, q] = mid(s), d = Math.hypot(p - x, q - y); return !a || d < a.d ? { s, d } : a; }, null)?.s;
+      return to ? [[from, to]] : [];
+    });
+  };
 
   /* ----- Acciones de cada herramienta ----- */
 
+  const penReach = (s) => s.size * 2.4 + 6;
   function strokeAction(start, tool) {
     const o = settings[tool];
     const snap = rulerSnapper(start);
     const straight = tool === 'highlighter' && o.straight;
     const first = snap ? snap(start) : start;
-    const stroke = { t: 'stroke', tool, pen: tool === 'pen' ? o.kind : undefined, color: o.color, size: o.size, points: [first], ts: Date.now() };
+    const look = tool === 'pen' ? { pen: o.kind, press: o.press === 1 ? undefined : o.press } : { alpha: o.alpha === 0.45 ? undefined : o.alpha, tip: o.tip === 'chisel' ? 'chisel' : undefined };
+    const stroke = { t: 'stroke', tool, ...look, color: o.color, size: o.size, points: [first], ts: Date.now() };
+    const hold = tool === 'pen' ? (o.steady || 0) * 0.82 : 0; // pulso firme: la tinta sigue al lápiz con algo de calma
+    let raw = first;
     let shape = null, holdTimer = null, anchor = first;
     const arm = () => {
       clearTimeout(holdTimer);
@@ -278,12 +332,20 @@ export function createTools(ed, app) {
     let ahead = [], drawn = 1, view = '';
     const incremental = tool === 'pen' && o.kind !== 'pencil';
     return {
-      predict(pts) { ahead = straight || snap ? [] : pts.slice(0, 2); },
+      predict(pts) { ahead = straight || snap || hold ? [] : pts.slice(0, 2); },
+      // Solo cambia la punta: no hace falta limpiar toda la pantalla.
+      area() {
+        if (shape || !incremental || stroke.points.length < 3) return null;
+        const pts = [...stroke.points.slice(-3), ...ahead], r = penReach(stroke);
+        return [Math.min(...pts.map((p) => p[0])) - r, Math.min(...pts.map((p) => p[1])) - r, Math.max(...pts.map((p) => p[0])) + r, Math.max(...pts.map((p) => p[1])) + r];
+      },
       move(pt) {
         if (shape) return;
         if (snap) pt = snap(pt);
         if (straight) { stroke.points = [first, pt]; return; }
         const last = stroke.points.at(-1);
+        raw = pt;
+        if (hold) pt = [round(last[0] + (pt[0] - last[0]) * (1 - hold)), round(last[1] + (pt[1] - last[1]) * (1 - hold)), pt[2]];
         if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) * ed.view.scale >= 0.7) stroke.points.push(pt);
         if (Math.hypot(pt[0] - anchor[0], pt[1] - anchor[1]) * ed.view.scale > 6) { anchor = pt; arm(); }
       },
@@ -302,6 +364,7 @@ export function createTools(ed, app) {
       },
       end() {
         clearTimeout(holdTimer);
+        if (hold && !shape) stroke.points.push(raw); // termina donde se levantó
         const item = shape || stroke;
         if (ed.layer) item.layer = ed.layer;
         const writing = tool === 'pen' && !shape && !snap;
@@ -339,9 +402,8 @@ export function createTools(ed, app) {
       const next = [];
       let hitAny = false;
       for (const item of items) {
-        const skip = (o.onlyHighlighter && item.tool !== 'highlighter') || ed.page.hiddenLayers?.includes(item.layer || 0);
         // Texto, imágenes y notas se quitan con el lazo, no con el borrador.
-        if (skip || !['stroke', 'shape', 'tape'].includes(item.t)) { next.push(item); continue; }
+        if (!erasable(item) || ed.page.hiddenLayers?.includes(item.layer || 0)) { next.push(item); continue; }
         const reach = o.size + item.size / 2;
         const pts = samples(item);
         const hit = pts.some((p, j) => distToSegment(x, y, p, pts[j + 1] || p) <= reach);
@@ -365,9 +427,20 @@ export function createTools(ed, app) {
         ctx.lineWidth = 1.5 / ed.view.scale;
         ctx.stroke();
       },
-      end() { if (changed) { ed.page.items = original; app.commit(items); } },
+      end() {
+        if (changed) { ed.page.items = original; app.commit(items); }
+        if (changed && o.back) app.swapBack();
+      },
       cancel() { ed.page.items = original; app.schedule(true); },
     };
+  }
+
+  // Líneas cada 15°; las demás formas, con ancho y alto iguales.
+  function exact(a, b, line) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    if (line) { const turn = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * Math.PI / 12, len = Math.hypot(dx, dy); return [round(a[0] + Math.cos(turn) * len), round(a[1] + Math.sin(turn) * len)]; }
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    return [a[0] + side * (Math.sign(dx) || 1), a[1] + side * (Math.sign(dy) || 1)];
   }
 
   function dragShape(start, make, minSize = 8) {
@@ -382,7 +455,7 @@ export function createTools(ed, app) {
 
   function laserAction() {
     return {
-      move(pt) { ed.laser.push({ x: pt[0], y: pt[1], t: performance.now() }); },
+      move(pt) { const p = { x: pt[0], y: pt[1], t: performance.now() }; if (settings.laser.mode === 'dot') ed.laser = [p]; else ed.laser.push(p); },
       draw() {}, end() {}, cancel() {},
     };
   }
@@ -437,12 +510,17 @@ export function createTools(ed, app) {
       }
       select([]);
     }
-    const poly = [start];
+    let poly = [start];
+    const { mode, only } = settings.lasso;
+    const wanted = (i) => only === 'all' || (only === 'ink' ? i.t === 'stroke' && i.tool === 'pen' : only === 'marks' ? i.tool === 'highlighter' : i.t !== 'stroke');
     return {
-      move(pt) { poly.push(pt); },
+      move(pt) { if (mode === 'rect') poly = [start, [pt[0], start[1]], pt, [start[0], pt[1]]]; else poly.push(pt); },
       draw(ctx) {
         ctx.beginPath();
         poly.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+        if (mode === 'rect') ctx.closePath();
+        ctx.fillStyle = '#0a84ff14';
+        ctx.fill();
         ctx.setLineDash([8 / ed.view.scale, 6 / ed.view.scale]);
         ctx.strokeStyle = '#0a84ff';
         ctx.lineWidth = 2 / ed.view.scale;
@@ -459,6 +537,7 @@ export function createTools(ed, app) {
           select(hit ? [hit] : []);
         } else {
           select(visibleItems(ed.page).filter((i) => {
+            if (!wanted(i)) return false;
             const pts = samples(i);
             return pts.filter((p) => inPolygon(p, poly)).length >= pts.length * 0.6;
           }));
@@ -498,10 +577,14 @@ export function createTools(ed, app) {
       iconButton('copy', 'Copiar', copy),
       iconButton('paste', 'Duplicar', () => { copy(); paste(); }),
       iconButton('palette', 'Color', recolor),
-      sel.items.some((i) => i.t === 'stroke' && i.tool === 'pen') && iconButton('wand', 'Mejorar letra', () => {
-        const changes = improved(sel.items.filter((i) => i.t === 'stroke' && i.tool === 'pen'), {});
-        replaceSelected(sel.items.map((i) => changes.get(i) || i));
+      sel.items.some((i) => i.t === 'stroke' && i.tool === 'pen') && iconButton('wand', 'Mejorar letra', async () => {
+        const ink = penStrokes(sel.items);
+        const swap = await prettier(ink, improved(ink, {}), true, ruleFor(ed.page));
+        if (ed.selection !== sel || !swap.size) return;
+        app.commit(ed.page.items.flatMap((i) => swap.get(i) || [i]));
+        select(sel.items.flatMap((i) => swap.get(i) || [i]));
       }),
+      penStrokes(sel.items).length > 0 && iconButton('letter', 'Convertir en texto', () => convert(sel)),
       iconButton('star', 'Guardar en elementos', () => saveElement(sel.items)),
       iconButton('front', 'Traer al frente', () => {
         const set = new Set(sel.items);
@@ -515,6 +598,20 @@ export function createTools(ed, app) {
     const w = selectionBar.offsetWidth;
     selectionBar.style.left = Math.max(8, Math.min(stage.clientWidth - w - 8, sx - w / 2)) + 'px';
     selectionBar.style.top = Math.max(8, Math.min(stage.clientHeight - 60, sy - 60)) + 'px';
+  }
+
+  const penStrokes = (items) => items.filter((i) => i.t === 'stroke' && i.tool === 'pen');
+  async function convert(sel) {
+    const ink = penStrokes(sel.items);
+    const text = await toText(ink, { spacing: ruleFor(ed.page) }).catch(() => '');
+    if (ed.selection !== sel) return;
+    if (!text) return toast('No se pudo leer esa letra.');
+    const b = union(ink), gone = new Set(ink);
+    const lines = text.split('\n').length;
+    const size = Math.round(Math.max(18, Math.min(60, (lines > 1 ? b.h / lines : spacingOf(ed.page)) * 0.72)));
+    const item = { t: 'text', x: b.x, y: b.y, w: Math.max(200, Math.min(ed.page.w - b.x - 20, b.w + 60)), size, color: ink[0].color, text, ts: Date.now(), layer: ink[0].layer };
+    app.commit([...ed.page.items.filter((i) => !gone.has(i)), item]);
+    select([item]);
   }
 
   /* ----- Texto y notas adhesivas ----- */
@@ -560,10 +657,10 @@ export function createTools(ed, app) {
       const pad = item.t === 'sticky' ? 14 : 0;
       const [sx, sy] = toScreen(item.x, item.y);
       const k = ed.view.scale;
-      const content = textHeight({ text: area.value + ' ', size: item.size, w: item.w - pad * 2 }) + pad * 2;
+      const content = textHeight({ ...item, text: area.value + ' ', w: item.w - pad * 2 }) + pad * 2;
       Object.assign(area.style, {
         left: sx + 'px', top: sy + 'px', width: item.w + 'px', height: Math.max(item.h || 0, content) + 'px',
-        padding: pad + 'px', fontSize: item.size + 'px', transform: `scale(${k})`,
+        padding: pad + 'px', fontSize: item.size + 'px', fontWeight: item.bold ? 700 : 400, textAlign: item.align || 'left', fontFamily: FONTS[item.font] || FONTS.plain, transform: `scale(${k})`,
         color: item.t === 'sticky' ? INK : ed.page.paperColor === 'black' && item.color === INK ? '#f2f2f7' : item.color,
         background: item.t === 'sticky' ? item.color : 'transparent',
       });
@@ -583,8 +680,8 @@ export function createTools(ed, app) {
     if (existing) return editText(existing);
     const o = settings[type];
     const item = type === 'sticky'
-      ? { t: 'sticky', x: Math.min(pt[0], ed.page.w - 280), y: pt[1], w: 280, h: 220, size: 26, color: o.color, text: '', ts: Date.now() }
-      : { t: 'text', x: pt[0], y: pt[1] - o.size * 0.6, w: Math.max(200, Math.min(700, ed.page.w - pt[0] - 20)), size: o.size, color: o.color, text: '', ts: Date.now() };
+      ? { t: 'sticky', x: Math.min(pt[0], ed.page.w - 280), y: pt[1], w: 280, h: 220, size: o.size, color: o.color, text: '', ts: Date.now() }
+      : { t: 'text', x: pt[0], y: pt[1] - o.size * 0.6, w: Math.max(200, Math.min(700, ed.page.w - pt[0] - 20)), size: o.size, color: o.color, bold: o.bold || undefined, align: o.align === 'left' ? undefined : o.align, font: o.font === 'plain' ? undefined : o.font, text: '', ts: Date.now() };
     editText(item, true);
   }
 
@@ -600,7 +697,18 @@ export function createTools(ed, app) {
     return true;
   }
 
+  const onDate = ([x, y]) => ed.page.date && y > 0 && y < Math.min(140, headOf(ed.page)) && x > 0 && x < 620;
   function startAction(pt) {
+    const action = toolAction(pt);
+    if (!action || !onDate(pt)) return action;
+    let moved = false;
+    const { move, end, cancel } = action;
+    return Object.assign(action, {
+      move(q) { moved ||= Math.hypot(q[0] - pt[0], q[1] - pt[1]) * ed.view.scale > 6; if (moved) move(q); },
+      end() { if (moved) return end(); cancel(); app.schedule(true); app.changeDate(); },
+    });
+  }
+  function toolAction(pt) {
     const tool = settings.tool;
     if (tool === 'eraser') return eraserAction(pt);
     if (tool === 'lasso') return lassoAction(pt);
@@ -609,11 +717,14 @@ export function createTools(ed, app) {
     if (tool === 'laser') return laserAction();
     if (tool === 'shape') {
       const o = settings.shape;
-      return dragShape(pt, (a, b) => ({ t: 'shape', shape: o.kind, x1: a[0], y1: a[1], x2: b[0], y2: b[1], color: o.color, size: o.size, fill: o.fill, ts: Date.now() }));
+      return dragShape(pt, (a, b) => {
+        if (o.regular) b = exact(a, b, ['line', 'arrow', 'double'].includes(o.kind));
+        return { t: 'shape', shape: o.kind, x1: a[0], y1: a[1], x2: b[0], y2: b[1], color: o.color, size: o.size, fill: o.fill, dash: o.dash === 'solid' ? undefined : o.dash, ts: Date.now() };
+      });
     }
     if (tool === 'tape') {
       const o = settings.tape;
-      const drag = dragShape(pt, (a, b) => ({ t: 'tape', x1: a[0], y1: a[1], x2: b[0], y2: b[1], size: o.size, color: o.color, open: false }), 20);
+      const drag = dragShape(pt, (a, b) => ({ t: 'tape', x1: a[0], y1: a[1], x2: b[0], y2: b[1], size: o.size, color: o.color, pattern: o.pattern, open: false }), 20);
       let moved = false;
       return { ...drag, move(q) { moved ||= Math.hypot(q[0] - pt[0], q[1] - pt[1]) * ed.view.scale > 8; if (moved) drag.move(q); }, end() { if (moved) drag.end(); else toggleTape(pt); } };
     }
@@ -668,7 +779,7 @@ export function createTools(ed, app) {
 
   function startTouch(e) {
     touches.set(e.pointerId, screen(e));
-    if (!gesture) gesture = { t: performance.now(), fingers: 0, travel: 0, dx: 0, dy: 0, fitted: ed.fitted, ruler: onRuler(toPoint(e)), at: toPoint(e) };
+    if (!gesture) gesture = { t: performance.now(), fingers: 0, travel: 0, dx: 0, dy: 0, trail: [], fitted: ed.fitted, ruler: onRuler(toPoint(e)), at: toPoint(e) };
     gesture.fingers = Math.max(gesture.fingers, touches.size);
   }
 
@@ -695,6 +806,8 @@ export function createTools(ed, app) {
     }
     gesture.dx += c1[0] - c0[0];
     gesture.dy += c1[1] - c0[1];
+    gesture.trail.push([e.timeStamp, gesture.dx, gesture.dy]);
+    if (gesture.trail.length > 8) gesture.trail.shift();
     if (gesture.travel < 8) return;
     app.zoomAt(two ? span(after) / span(before) : 1, c1[0], c1[1], c0[0], c0[1]);
     if (!two && gesture.fitted) ed.fitted = true; // deslizar no cuenta como zoom
@@ -706,23 +819,31 @@ export function createTools(ed, app) {
     gesture = null;
     if (cancelled) return;
     const quick = performance.now() - g.t < 350 && g.travel < 14 * g.fingers;
+    const fling = () => {
+      const recent = g.trail.filter(([t]) => e.timeStamp - t < 90), a = recent[0], z = recent.at(-1);
+      const dt = z && a ? z[0] - a[0] : 0;
+      app.glide(dt > 4 ? (z[1] - a[1]) / dt : 0, dt > 4 ? (z[2] - a[2]) / dt : 0, g.fitted && g.fingers === 1);
+    };
     if (quick && g.fingers === 2) { if (!ed.reading) app.undo(); }
     else if (quick && g.fingers === 3) { if (!ed.reading) app.redo(); }
     else if (quick && g.fingers === 1) {
       // Tocar una cinta la destapa; dos toques seguidos cambian de herramienta.
-      if (!toggleTape(g.at) && !ed.reading) {
+      if (onDate(g.at)) app.changeDate();
+      else if (!toggleTape(g.at) && !ed.reading) {
         if (performance.now() - lastTap < 350) { lastTap = 0; app.swapTool(); }
         else lastTap = performance.now();
       }
     }
     else if (g.fingers === 1 && !g.ruler && g.fitted && Math.abs(g.dx) > 90 && Math.abs(g.dx) > 2 * Math.abs(g.dy)) {
-      if (g.dx < 0) app.nextPage(); else if (ed.index > 0) app.showPage(ed.index - 1); else app.fit();
-    }
+      if (g.dx < 0) app.nextPage(); else if (ed.index > 0) app.showPage(ed.index - 1); else app.fit(true);
+    } else if (!g.ruler && g.travel >= 8) fling();
   }
 
   stage.addEventListener('pointerdown', (e) => {
     if (e.target.closest('.selection-bar, .text-editor, .wheel')) return;
     e.preventDefault();
+    place();
+    app.stopGlide();
     if (wheel) { closeWheel(); return; }
     if (editing) { finishText(); return; }
     document.activeElement?.blur();
@@ -757,9 +878,31 @@ export function createTools(ed, app) {
         const [sx, sy] = screen(e);
         press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { press = null; cancelAction(); openWheel(sx, sy); }, 550) };
       }
-      app.schedule();
+      app.drawNow(); // el primer punto aparece al instante
     } else if (e.pointerType === 'touch') startTouch(e);
   });
+
+  /**
+   * Adelanta la punta unos milisegundos para tapar lo que tarda la pantalla. Usa la predicción del sistema si la hay;
+   * si no, la velocidad reciente, y se fía menos en las curvas cerradas para no pasarse.
+   */
+  function foresee(a, e, events) {
+    const known = e.getPredictedEvents?.() || [];
+    const trail = a.trail ||= [];
+    for (const ev of events.length ? events : [e]) trail.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
+    while (trail.length > 2 && e.timeStamp - trail[0].t > 32) trail.shift();
+    if (known.length) return known;
+    const z = trail.at(-1), first = trail[0], mid = trail[trail.length >> 1];
+    if (trail.length < 3 || z.t - mid.t < 2 || mid.t - first.t < 2) return [];
+    const now = [(z.x - mid.x) / (z.t - mid.t), (z.y - mid.y) / (z.t - mid.t)];
+    const old = [(mid.x - first.x) / (mid.t - first.t), (mid.y - first.y) / (mid.t - first.t)];
+    const fast = Math.hypot(...now), before = Math.hypot(...old);
+    if (fast < 0.05 || before < 0.02) return [];
+    const along = (now[0] * old[0] + now[1] * old[1]) / (fast * before);
+    const trust = Math.max(0, Math.min(1, (along - 0.5) / 0.4)) * Math.min(1, fast / before);
+    const ms = Math.min(18 * trust, 14 / fast);
+    return ms < 2 ? [] : [0.5, 1].map((k) => ({ clientX: z.x + now[0] * ms * k, clientY: z.y + now[1] * ms * k, pointerType: e.pointerType, pressure: e.pressure }));
+  }
 
   stage.addEventListener('pointermove', (e) => {
     const a = ed.action;
@@ -768,20 +911,20 @@ export function createTools(ed, app) {
       a.at = [e.clientX, e.clientY];
       const events = e.getCoalescedEvents?.() || [];
       for (const ev of events.length ? events : [e]) a.move(toPoint(ev));
-      let next = e.getPredictedEvents?.() || [];
-      const before = a.last;
-      a.last = { x: e.clientX, y: e.clientY, t: e.timeStamp };
-      if (!next.length && e.pointerType === 'pen' && before && e.timeStamp > before.t) {
-        const dx = e.clientX - before.x, dy = e.clientY - before.y;
-        const k = Math.min(12 / (e.timeStamp - before.t), 10 / (Math.hypot(dx, dy) || 1));
-        next = [{ clientX: e.clientX + dx * k, clientY: e.clientY + dy * k, pointerType: 'pen', pressure: e.pressure }];
-      }
-      a.predict?.(next.map(toPoint));
+      const guess = a.predict && e.pointerType !== 'touch' ? foresee(a, e, events) : [];
+      a.predict?.(guess.map(toPoint));
       app.drawNow(); // sin esperar al siguiente fotograma
     } else if (touches.has(e.pointerId)) moveTouch(e);
     else if (e.pointerType === 'pen' && !a) {
       // Lápiz flotando sobre la pantalla (iPad compatibles).
-      if (!e.buttons) { ed.hover = toPoint(e); app.drawNow(); }
+      if (!e.buttons) {
+        if (!ed.hover) place();
+        // Hacia dónde se inclina el lápiz, si el iPad lo dice; con margen para que no parpadee.
+        const tilt = e.azimuthAngle !== undefined && e.altitudeAngle < 1.5 ? Math.cos(e.azimuthAngle) : Math.sign(e.tiltX || 0);
+        const lean = Math.abs(tilt) > 0.25 ? Math.sign(tilt) : ed.hover?.lean || 1;
+        ed.hover = { at: toPoint(e), born: ed.hover?.born ?? performance.now(), lean };
+        app.drawNow();
+      }
     }
   });
   stage.addEventListener('pointerleave', () => { if (ed.hover) { ed.hover = null; app.schedule(); } });
@@ -807,7 +950,16 @@ export function createTools(ed, app) {
   }
 
   const api = {
+    /** Zona de la pantalla que cambia en este momento, o null si puede ser cualquiera. En puntos de la hoja. */
+    area() {
+      if (ed.ruler || ed.laser.length || ed.selection) return null;
+      if (ed.action) return ed.action.area?.() || null;
+      if (!ed.hover || settings.tool === 'eraser') return null;
+      const r = tipReach(settings.tool, settings[settings.tool], ed.view.scale) / ed.view.scale, [x, y] = ed.hover.at;
+      return [x - r, y - r, x + r, y + r];
+    },
     select, finishText, positionOverlays, dropPending,
+    settled: () => busy,
     reset() {
       flushTidy();
       cancelAction();
@@ -829,7 +981,7 @@ export function createTools(ed, app) {
     },
     drawOverlay(ctx) {
       ed.action?.draw(ctx);
-      if (ed.hover && !ed.action) drawTip(ctx, ed.hover);
+      if (ed.hover && !ed.action) tip(ctx);
       const sel = ed.selection;
       if (sel && !sel.editing) {
         if (sel.hidden) sel.live.forEach((i) => drawItem(ctx, i, ed.page));
@@ -848,14 +1000,15 @@ export function createTools(ed, app) {
       }
       if (ed.ruler) drawRuler(ctx);
       if (ed.laser.length) {
-        const now = performance.now();
-        ed.laser = ed.laser.filter((p) => now - p.t < 700);
+        const now = performance.now(), life = settings.laser.mode === 'dot' ? 250 : settings.laser.fade;
+        ed.laser = ed.laser.filter((p) => now - p.t < life || (ed.action && p === ed.laser.at(-1)));
         const color = settings.laser.color;
         ctx.strokeStyle = ctx.fillStyle = color;
         ctx.lineCap = 'round';
         ctx.lineWidth = 6 / ed.view.scale;
         for (let i = 1; i < ed.laser.length; i++) {
-          ctx.globalAlpha = 1 - (now - ed.laser[i].t) / 700;
+          ctx.globalAlpha = Math.max(0, 1 - (now - ed.laser[i].t) / life);
+          ctx.lineWidth = (2 + 5 * ctx.globalAlpha) / ed.view.scale;
           ctx.beginPath();
           ctx.moveTo(ed.laser[i - 1].x, ed.laser[i - 1].y);
           ctx.lineTo(ed.laser[i].x, ed.laser[i].y);
@@ -876,6 +1029,6 @@ export function createTools(ed, app) {
       }
     },
   };
-  hooks = { clipboard: () => ed.clipboard.length, paste, dark: () => ed.page.paperColor === 'black' };
+  hooks = { clipboard: () => ed.clipboard.length, paste, dark: () => ed.page.paperColor === 'black', paper: () => ed.page.paperColor };
   return api;
 }

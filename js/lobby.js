@@ -5,6 +5,8 @@ import { TEMPLATES, INK, drawPaper, spacingOf, pageCanvas } from './render.js';
 import { settings, saveSettings } from './settings.js';
 import { importPdf, backup, restore } from './files.js';
 import { checkForUpdate, version } from './update.js';
+import { isDiary, summary, today } from './diary.js';
+import { letterSettings } from './lettering.js';
 
 const COVER_COLORS = [
   '#5b5bf0', '#2563eb', '#00b4d8', '#0f9d8a', '#14b87a', '#84b80f', '#f5b700', '#ff8a1f',
@@ -13,7 +15,7 @@ const COVER_COLORS = [
 const STICKERS = ['', '📚', '✏️', '📝', '🧠', '🔬', '🧪', '🧮', '📐', '🌍', '🏛️', '⚖️', '🩺', '🎨', '🎵', '🎬',
   '💼', '💻', '🤖', '📈', '💡', '🌱', '🌸', '🌈', '🌙', '⭐', '❤️', '🔥', '🚀', '⚽', '🐱', '🐶', '🦋', '☕', '🎓', '✈️'];
 const COVER_STYLES = {
-  band: 'Banda', solid: 'Lisa', dots: 'Lunares', stripes: 'Rayas', waves: 'Ondas', grid: 'Cuadros',
+  journal: 'Diario', band: 'Banda', solid: 'Lisa', dots: 'Lunares', stripes: 'Rayas', waves: 'Ondas', grid: 'Cuadros',
   checker: 'Ajedrez', zigzag: 'Zigzag', circles: 'Círculos', bubbles: 'Burbujas', triangles: 'Triángulos',
   diamonds: 'Rombos', confetti: 'Confeti', leather: 'Cuero', kraft: 'Kraft', marble: 'Mármol',
   sunset: 'Atardecer', ocean: 'Océano', aurora: 'Aurora', galaxy: 'Galaxia', rainbow: 'Arcoíris',
@@ -97,7 +99,7 @@ function render() {
       allTags().length > 0 && el('div', { class: 'tags' }, allTags().map((t) => el('button', {
         class: 'tag' + (section.tag === t ? ' active' : ''), onclick: () => { section = { type: 'tag', id: '#' + t, tag: t }; query = ''; render(); },
       }, t))),
-      el('button', { class: 'nav', onclick: settingsDialog }, el('span', { html: icon('gear') }), 'Ajustes')),
+      el('button', { class: 'nav', onclick: () => settingsDialog() }, el('span', { html: icon('gear') }), 'Ajustes')),
     el('section', { class: 'content' },
       el('header', {},
         folder && iconButton('back', 'Subir', () => {
@@ -105,7 +107,7 @@ function render() {
           render();
         }),
         el('h2', {}, title),
-        iconButton('gear', 'Ajustes', settingsDialog, 'only-narrow'),
+        iconButton('gear', 'Ajustes', () => settingsDialog(), 'only-narrow'),
         section.type === 'trash'
           ? el('button', { class: 'btn danger', onclick: emptyTrash }, 'Vaciar papelera')
           : el('button', { class: 'btn primary', onclick: (e) => newMenu(e.currentTarget) }, el('span', { html: icon('plus') }), 'Nuevo')),
@@ -130,7 +132,7 @@ function hero() {
   const greeting = hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
   const quick = (cls, ic, label, run) => el('button', { class: 'quick ' + cls, onclick: run }, el('span', { html: icon(ic) }), label);
   const actions = el('div', { class: 'quicks' },
-    quick('t1', 'book', 'Cuaderno', newNotebook),
+    quick('t1', 'book', 'Cuaderno', () => newNotebook()),
     quick('t2', 'folder', 'Carpeta', newFolder),
     quick('t3', 'upload', 'Importar PDF', addPdf));
   if (!last) {
@@ -212,7 +214,7 @@ async function renderGrid() {
   if (!cards.length) {
     cards.push(el('div', { class: 'empty' }, el('span', { html: icon(section.type === 'trash' ? 'trash' : 'book') }),
       el('p', {}, query ? `Nada coincide con «${query}».` : { trash: 'La papelera está vacía.', favorites: 'Marca un cuaderno con ⋯ y «Añadir a favoritos» para tenerlo aquí.', recent: 'Aquí verás los últimos cuadernos que abras.' }[section.type] || 'Aún no hay nada aquí.'),
-      !query && ['all', 'folder'].includes(section.type) && el('button', { class: 'btn primary', onclick: newNotebook }, 'Crear un cuaderno')));
+      !query && ['all', 'folder'].includes(section.type) && el('button', { class: 'btn primary', onclick: () => newNotebook() }, 'Crear un cuaderno')));
   }
   grid.replaceChildren(...cards);
   // Miniatura de la primera hoja en las portadas importadas de PDF.
@@ -255,7 +257,7 @@ function bookCard(n) {
     el('button', { class: 'open', onclick: (e) => (picked ? pick('notebooks', n) : n.trashed ? itemMenu(e.currentTarget, 'notebooks', n) : openNotebook(n.id)) },
       coverNode(n.cover, n.title), n.favorite && el('i', { class: 'fav', html: icon('star') })),
     el('div', { class: 'meta' },
-      el('div', {}, el('strong', {}, n.title), el('small', {}, `${n.pageIds.length} ${n.pageIds.length === 1 ? 'hoja' : 'hojas'} · ${date(n.updated)}`)),
+      el('div', {}, el('strong', {}, n.title), el('small', {}, isDiary(n) ? summary(n.diary) : `${n.pageIds.length} ${n.pageIds.length === 1 ? 'hoja' : 'hojas'} · ${date(n.updated)}`)),
       iconButton('more', 'Opciones', (e) => itemMenu(e.currentTarget, 'notebooks', n))));
 }
 
@@ -461,7 +463,8 @@ async function moveMany(list) {
 
 function newMenu(anchor) {
   menu(anchor, [
-    { icon: 'book', label: 'Cuaderno', run: newNotebook },
+    { icon: 'book', label: 'Cuaderno', run: () => newNotebook() },
+    { icon: 'diary', label: 'Diario', run: () => newNotebook('diary') },
     { icon: 'folder', label: 'Carpeta', run: newFolder },
     { icon: 'upload', label: 'Importar PDF', run: addPdf },
   ]);
@@ -490,13 +493,14 @@ async function addPdf() {
   }
 }
 
-async function newNotebook() {
-  const name = el('input', { class: 'field', value: 'Cuaderno ' + (books.length + 1), 'aria-label': 'Nombre del cuaderno' });
-  const cover = { color: COVER_COLORS[books.length % COVER_COLORS.length], style: 'band' };
+async function newNotebook(kind) {
+  const diary = kind === 'diary';
+  const name = el('input', { class: 'field', value: diary ? 'Mi diario' : 'Cuaderno ' + (books.length + 1), 'aria-label': 'Nombre del cuaderno' });
+  const cover = diary ? { color: '#a44ee0', style: 'journal' } : { color: COVER_COLORS[books.length % COVER_COLORS.length], style: 'band' };
   const picker = coverPicker(cover, () => name.value);
   name.oninput = picker.update;
   let template = 'lines';
-  let paperColor = 'white';
+  let paperColor = diary ? 'cream' : 'white';
   const papers = el('div', { class: 'paper-choice' });
   const drawPapers = () => papers.replaceChildren(...Object.entries(PAPER_LABELS).map(([k, label]) => el('button', {
     class: 'paper-option ' + k + (paperColor === k ? ' active' : ''), 'aria-pressed': String(paperColor === k),
@@ -508,9 +512,10 @@ async function newNotebook() {
   const sheets = templatePicker(TEMPLATES, () => paperColor, template, (v) => { template = v; gap.draw(); }, drawPaper);
   drawPapers();
   const ok = await modal({
-    title: 'Nuevo cuaderno', wide: true,
+    title: diary ? 'Nuevo diario' : 'Nuevo cuaderno', wide: true,
     body: el('div', { class: 'split' }, picker.preview, el('div', { class: 'stack' },
       name,
+      diary && el('p', { class: 'note' }, 'Hojas sueltas con fecha: cada una que añadas lleva la de hoy, y puedes cambiarla para escribir sobre otro día.'),
       el('h4', {}, '¿Hojas blancas o negras?'), papers,
       el('small', {}, 'En hojas negras escribes en blanco; en hojas claras, en negro.'),
       el('h4', {}, 'Tipo de hoja'), sheets.node, gap.node,
@@ -519,18 +524,20 @@ async function newNotebook() {
   });
   if (!ok) return;
   const id = db.uid(), now = Date.now();
-  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template, paperColor, spacing, items: [] };
+  const page = { id: db.uid(), nbId: id, w: 1000, h: 1414, template, paperColor, spacing, items: [], ...(diary && { date: today(), tint: cover.color }) };
   // Se empieza con la tinta contraria a la hoja.
   settings.pen.color = settings.text.color = settings.shape.color = INK;
   saveSettings();
   await db.batch({ put: { pages: [page], notebooks: [{
     id, title: name.value.trim() || 'Sin título', folderId: currentFolder(), cover, favorite: false, trashed: 0,
-    created: now, updated: now, pageIds: [page.id], lastPage: 0, recordings: [],
+    created: now, updated: now, pageIds: [page.id], lastPage: 0, recordings: [], ...(diary && { kind }),
   }] } });
   openNotebook(id);
 }
 
-async function settingsDialog() {
+/** Ajustes de la app. Desde un cuaderno abierto no se ofrece restaurar copias. */
+export async function settingsDialog(inNotebook = false) {
+  inNotebook = inNotebook === true;
   const toggle = (label, key, hint) => switchRow(label, hint, settings[key], (v) => { settings[key] = v; saveSettings(); });
   const storage = el('small', {}, '');
   navigator.storage?.estimate?.().then(({ usage }) => { storage.textContent = `Espacio usado: ${(usage / 1048576).toFixed(1)} MB`; });
@@ -542,7 +549,8 @@ async function settingsDialog() {
   await modal({
     title: 'Ajustes',
     body: el('div', { class: 'stack' },
-      group('Escritura',
+      group('Tu letra', letterSettings()),
+      group('Lápiz y dedo',
         toggle('Dibujar con el dedo', 'finger', 'Se desactiva solo al usar el Apple Pencil.'),
         toggle('Enderezar formas', 'snap', 'Deja el lápiz quieto al final del trazo.')),
       group('Tus apuntes',
@@ -553,7 +561,7 @@ async function settingsDialog() {
           saveSettings();
           lastCopy.textContent = copied();
         } }, 'Guardar copia de seguridad'),
-        el('button', {
+        !inNotebook && el('button', {
           class: 'btn', onclick: async () => {
             const file = await pickFile('.json,application/json');
             if (!file) return;
@@ -566,6 +574,7 @@ async function settingsDialog() {
         shortcuts([
           ['Toque con 2 dedos', 'Deshacer'], ['Toque con 3 dedos', 'Rehacer'],
           ['Doble toque con 1 dedo', 'Cambiar de herramienta'], ['Lápiz quieto un momento', 'Rueda de herramientas'],
+          ['Mantener y soltar una forma', 'Enderezarla'], ['Tocar la fecha de un diario', 'Cambiar de día'],
           ['Pellizcar', 'Acercar o alejar'], ['Deslizar de lado', 'Pasar de hoja'],
         ])),
       group('Aplicación',

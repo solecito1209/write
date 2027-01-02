@@ -603,9 +603,14 @@ async function addImage() {
 
 let previousTool = 'eraser';
 const SHORTCUTS = { p: 'pen', h: 'highlighter', e: 'eraser', l: 'lasso', f: 'shape', t: 'text', n: 'sticky' };
-/** Alterna con la herramienta anterior (doble toque con un dedo). */
+/** Herramienta a la que lleva el cambio rápido. */
+function swapTarget() {
+  const back = previousTool === settings.tool || previousTool === 'image' ? 'pen' : previousTool;
+  if (settings.swap.what === 'last') return back === settings.tool ? 'eraser' : back;
+  return settings.tool === 'eraser' ? back : 'eraser';
+}
 export function swapTool() {
-  setTool(previousTool === settings.tool ? 'eraser' : previousTool);
+  setTool(swapTarget());
   toast(TOOL_LIST.find(([id]) => id === settings.tool)[1]);
 }
 export function setTool(tool) {
@@ -616,6 +621,57 @@ export function setTool(tool) {
   saveSettings();
   syncBar();
   schedule(true);
+}
+
+/** Botón flotante para la otra mano: un toque cambia; mientras se mantiene, el lápiz borra; arrastrándolo se mueve. */
+function swapButton() {
+  const o = settings.swap;
+  let start = null, timer = null, held = null;
+  const put = () => { b.style.top = `clamp(8px, ${o.y * 100}%, calc(100% - 140px))`; b.style.left = o.side === 'left' ? '10px' : 'auto'; b.style.right = o.side === 'right' ? '10px' : 'auto'; };
+  const back = (tool) => { if (!ed.nb) return; if (ed.action) setTimeout(() => back(tool), 50); else { setTool(tool); b.classList.remove('held'); } }; // sin cortar el trazo
+  const b = el('button', { class: 'swap', title: 'Cambio rápido: toca para cambiar, mantén para borrar' });
+  b.onpointerdown = (e) => {
+    e.preventDefault();
+    if (held) return;
+    b.setPointerCapture(e.pointerId);
+    start = { x: e.clientX, y: e.clientY, moved: false };
+    timer = setTimeout(() => {
+      if (ed.action) return;
+      held = settings.tool;
+      b.classList.add('held');
+      setTool(held === 'eraser' ? swapTarget() : 'eraser');
+    }, 180);
+  };
+  b.onpointermove = (e) => {
+    if (!start || held) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!start.moved && Math.hypot(dx, dy) < 12) return;
+    start.moved = true;
+    clearTimeout(timer);
+    b.style.transform = `translate(${dx}px, ${dy}px)`;
+  };
+  const end = (e) => {
+    clearTimeout(timer);
+    if (!start) return;
+    const { moved } = start, area = b.parentElement.getBoundingClientRect(), r = b.getBoundingClientRect();
+    start = null;
+    if (moved) {
+      o.side = r.left + r.width / 2 < area.left + area.width / 2 ? 'left' : 'right';
+      o.y = Math.max(0, (r.top - area.top) / area.height);
+      saveSettings();
+      b.style.transform = '';
+      put();
+      const now = b.getBoundingClientRect();
+      animate(b, [{ transform: `translate(${r.left - now.left}px, ${r.top - now.top}px)` }, { transform: 'none' }], 320);
+    } else if (held) { back(held); held = null; } else if (e.type === 'pointerup' && !ed.action) {
+      const s = stage.getBoundingClientRect();
+      tools.swap(r.left + r.width / 2 - s.left, r.top + r.height / 2 - s.top);
+    }
+  };
+  b.onpointerup = b.onpointercancel = end;
+  b.onclick = (e) => { if (!e.detail) swapTool(); }; // teclado
+  put();
+  return b;
 }
 
 const bar = {};
@@ -635,6 +691,11 @@ function syncState() {
   bar.mode.setAttribute('aria-label', bar.mode.title);
   bar.undo.disabled = !stacks().undo.length;
   bar.redo.disabled = !stacks().redo.length;
+  const to = settings.swap.what === 'wheel' ? 'palette' : swapTarget();
+  bar.swap.hidden = !settings.swap.button || ed.reading;
+  bar.swap.className = `swap tool tool-${to}` + (bar.swap.classList.contains('held') ? ' held' : '');
+  bar.swap.innerHTML = icon(to);
+  bar.swap.setAttribute('aria-label', settings.swap.what === 'wheel' ? 'Abrir la rueda de herramientas' : 'Cambiar a ' + TOOL_LIST.find(([id]) => id === to)[1]);
   const diary = isDiary(ed.nb);
   root.classList.toggle('diary', diary);
   root.classList.toggle('note', isNote(ed.nb));
@@ -691,6 +752,8 @@ function build() {
   bar.audio = audio.button;
   bar.mode = iconButton('eye', 'Modo lectura', () => { tools.reset(); ed.reading = !ed.reading; syncBar(); schedule(true); });
 
+  bar.swap = swapButton();
+
   const more = iconButton('more', 'Más opciones', (e) => menu(e.currentTarget, [
     { icon: 'book', label: 'Papel y renglones', run: templateDialog },
     ed.page.date && { icon: 'calendar', label: 'Cambiar fecha de la hoja', run: () => changeDate() },
@@ -727,7 +790,7 @@ function build() {
       el('div', { class: 'tools' }, toolButtons, el('span', { class: 'sep' }), bar.ruler),
       bar.options),
     el('div', { class: 'workspace' },
-      stage,
+      stage, bar.swap,
       el('nav', { class: 'pager' }, bar.layer, bar.prev, bar.label, iconButton('next', 'Hoja siguiente (o nueva)', nextPage), bar.zoom),
       audio.player));
 }

@@ -16,6 +16,9 @@ de hoy; tocándola se cambia para escribir sobre otro día. El calendario muestr
 **Herramientas.** Al flotar, el Apple Pencil enseña la marca que va a dejar, con su grosor, color y forma (`js/tips.js`). Tocar otra vez la
 herramienta activa abre sus opciones, con una muestra de cómo saldrá.
 
+**Cambio rápido.** Safari no entrega a la web el doble toque ni el apretón del Pencil. En su lugar: doble toque con la punta, o un botón
+flotante (un toque cambia; mientras se mantiene, el lápiz borra). Se elige en *Ajustes → Cambio rápido de herramienta*.
+
 **Letra bonita.** Se ajusta en *Ajustes → Tu letra*. `js/reader.js` lee las palabras en el propio dispositivo, sin conexión; `js/beautify.js` acerca cada letra a
 uno de los alfabetos de `js/alphabet.js` (o a tu letra, `js/myletters.js`) conservando tamaño y sitio. Lo que no se lee con
 seguridad solo se limpia (`js/handwriting.js`). Con el lazo también se convierte la escritura en texto.

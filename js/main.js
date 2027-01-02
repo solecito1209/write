@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { createNote, initLobby, settingsDialog, showLobby } from './lobby.js';
-import { ed, initEditor, openEditor, closeEditor, offerToday, pageRect } from './editor.js';
+import { ed, initEditor, openEditor, closeEditor, offerToday, pageRect, syncBar } from './editor.js';
 import { pageCanvas } from './render.js';
 import { initUpdates, offerUpdate } from './update.js';
 import { toast, closeModals } from './ui.js';
@@ -127,7 +127,7 @@ async function init() {
   navigator.storage?.persist?.();
   initLobby(lobby, open);
   await loadLetters();
-  initEditor(editor, exit, change, () => settingsDialog(true), async (folderId) => change(await createNote(folderId)));
+  initEditor(editor, exit, change, async () => { await settingsDialog(true); syncBar(); }, async (folderId) => change(await createNote(folderId)));
   const last = sessionStorage.getItem('apuntes-open');
   if (last) await open(last); else { editor.hidden = true; lobby.hidden = false; await showLobby(); }
   initUpdates(() => inNotebook);

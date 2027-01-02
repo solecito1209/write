@@ -52,6 +52,9 @@ const P = {
   smile: '<circle cx="12" cy="12" r="9"/><path d="M8 14c1 2 2.300 3 4 3s3-1 4-3M9 9.500h.01M15 9.500h.01"/>',
   bulb: '<path d="M9 18h6M10 21h4M8.500 15C6.800 13.800 6 12 6 10a6 6 0 0112 0c0 2-.8 3.800-2.500 5H8.500z"/>',
   diary: '<path d="M6 3h12a1.500 1.500 0 011.500 1.500v15A1.500 1.500 0 0118 21H6a1.500 1.500 0 01-1.500-1.500v-15A1.500 1.500 0 016 3zM16 3v18M8.500 9.500c0-2 2-2 2.250-.5.25-1.500 2.250-1.500 2.250.5 0 1.500-2.250 3-2.250 3s-2.250-1.500-2.250-3z"/>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.500 8.500h.01M15.500 8.500h.01M12 12h.01M8.500 15.500h.01M15.500 15.500h.01"/>',
+  bolt: '<path d="M13 3L5 13.500h6L10 21l8-10.500h-6L13 3z"/>',
+  sheet: '<path d="M6 3h8l5 5v13H6V3zM14 3v5h5M9 13h7M9 17h5"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
 
@@ -80,7 +83,7 @@ export const toolButton = (name, label, title, onclick, cls = '') =>
   el('button', { class: 'icon-btn labeled ' + cls, title, 'aria-label': title, html: `<i>${icon(name)}</i><span>${label}</span>`, onclick });
 
 /** Diálogo. Devuelve el valor de la acción pulsada, o null si se cierra. */
-export function modal({ title, body, actions = [], wide = false }) {
+export function modal({ title, body, actions = [], wide = false, cls = '' }) {
   return new Promise((resolve) => {
     let closed = false;
     const close = (value) => {
@@ -90,7 +93,7 @@ export function modal({ title, body, actions = [], wide = false }) {
       dlg.classList.add('closing');
       setTimeout(() => { dlg.close(); dlg.remove(); }, 170);
     };
-    const dlg = el('dialog', { class: wide ? 'wide' : '' },
+    const dlg = el('dialog', { class: (wide ? 'wide ' : '') + cls },
       el('header', {}, el('h2', {}, title), iconButton('close', 'Cerrar', () => close(null))),
       el('div', { class: 'dialog-body' }, body),
       actions.length ? el('footer', {}, actions.map((a) =>

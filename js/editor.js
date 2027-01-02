@@ -11,6 +11,7 @@ import { warmUp } from './beautify.js';
 import { elementsDialog } from './elements.js';
 import { cardsDialog } from './cards.js';
 import { calendarDialog, dateDialog, isDiary, moodPanel, placeFor, shortDate, stats, today } from './diary.js';
+import { blankLike, dated, isNote } from './sheets.js';
 
 export const ed = {
   nb: null, pages: [], index: 0,
@@ -19,7 +20,7 @@ export const ed = {
   get page() { return this.pages[this.index]; },
 };
 
-let onSwitch, onSettings, root, stage, base, live, bctx, lctx, onExit, tools, audio;
+let onSwitch, onSettings, onNewNote, root, stage, base, live, bctx, lctx, onExit, tools, audio;
 const history = new Map(); // id de hoja -> { undo: [], redo: [] }
 const stacks = (page = ed.page) => {
   if (!history.has(page.id)) history.set(page.id, { undo: [], redo: [] });
@@ -337,18 +338,11 @@ export function showPage(i, { keepView = false } = {}) {
   preload(ed.page).then(() => schedule(true));
 }
 
-const blankLike = (p) => ({
-  id: db.uid(), nbId: ed.nb.id, w: 1000, h: 1414,
-  template: p.pdf ? 'blank' : p.template, paperColor: p.paperColor, spacing: p.spacing, items: [],
-});
-
 /* ---------- Diario ---------- */
 
-// La primera hoja de un día lleva el encabezado grande; las demás, uno fino.
-const dated = (date) => ({ ...blankLike(ed.page), date, tint: ed.nb.cover.color, cont: ed.pages.some((p) => p.date === date) || undefined });
 /** Añade una hoja suelta con la fecha que se pida y la abre. */
 function addDay(date = today()) {
-  const page = dated(date), at = placeFor(ed.pages, date);
+  const page = dated(ed.nb, ed.pages, ed.page, date), at = placeFor(ed.pages, date);
   insertPage(page, at);
   showPage(at);
 }
@@ -398,13 +392,14 @@ function insertPage(page, at) {
   touch(page);
 }
 export function addPage(at = ed.index + 1) {
+  if (isNote(ed.nb)) return onNewNote(ed.nb.folderId); // otra hoja suelta, en la misma carpeta
   if (isDiary(ed.nb)) return addDay(); // siempre con la fecha de hoy
-  insertPage(blankLike(ed.page), at);
+  insertPage(blankLike(ed.nb, ed.page), at);
   showPage(at);
 }
 export const nextPage = () => {
   if (ed.index < ed.pages.length - 1) showPage(ed.index + 1);
-  else if (!ed.reading) addPage();
+  else if (!ed.reading && !isNote(ed.nb)) addPage();
 };
 
 async function deletePage(i) {
@@ -489,7 +484,7 @@ async function templateDialog() {
   drawSeg();
   const scope = await modal({
     title: 'Papel y renglones', wide: true, body: el('div', { class: 'stack' }, paper, picker.node, gap.node),
-    actions: [{ label: 'Todas las hojas', value: 'all' }, { label: 'Esta hoja', value: 'one', kind: 'primary' }],
+    actions: [!isNote(ed.nb) && { label: 'Todas las hojas', value: 'all' }, { label: isNote(ed.nb) ? 'Guardar' : 'Esta hoja', value: 'one', kind: 'primary' }].filter(Boolean),
   });
   if (!scope) return;
   for (const p of scope === 'all' ? ed.pages : [page]) {
@@ -497,6 +492,7 @@ async function templateDialog() {
     Object.assign(p, { template, paperColor, spacing: gap.value() });
     touch(p);
   }
+  if (isNote(ed.nb)) { settings.sheet = { template, paperColor, spacing: gap.value() }; saveSettings(); } // la próxima hoja suelta sale igual
   syncBar();
   schedule(true);
 }
@@ -641,6 +637,7 @@ function syncState() {
   bar.redo.disabled = !stacks().redo.length;
   const diary = isDiary(ed.nb);
   root.classList.toggle('diary', diary);
+  root.classList.toggle('note', isNote(ed.nb));
   bar.label.textContent = diary && ed.page.date ? shortDate(ed.page.date) : `${ed.index + 1} / ${ed.pages.length}`;
   bar.prev.disabled = ed.index === 0;
   bar.layer.hidden = !ed.layer && !ed.page.hiddenLayers?.length;
@@ -683,7 +680,7 @@ function build() {
   bar.zoom = el('button', { class: 'zoom-label', title: 'Ajustar a la pantalla', 'aria-label': 'Ajustar a la pantalla', onclick: () => fit(true) });
   bar.title = el('button', {
     class: 'title', title: 'Cambiar nombre', onclick: async () => {
-      const name = await ask('Nombre del cuaderno', ed.nb.title);
+      const name = await ask(isNote(ed.nb) ? 'Nombre de la hoja' : 'Nombre del cuaderno', ed.nb.title);
       if (!name) return;
       ed.nb.title = bar.title.textContent = name;
       syncTabs();
@@ -704,7 +701,7 @@ function build() {
     { icon: 'finger', label: settings.finger ? 'No dibujar con el dedo' : 'Dibujar con el dedo', run: () => { settings.finger = !settings.finger; saveSettings(); toast(settings.finger ? 'El dedo dibuja' : 'El dedo solo mueve la hoja'); } },
     { icon: 'bookmark', label: ed.page.bookmark ? 'Quitar marcador' : 'Marcar esta hoja', run: () => { ed.page.bookmark = !ed.page.bookmark; touch(); toast(ed.page.bookmark ? 'Hoja marcada' : 'Marcador quitado'); } },
     { icon: 'image', label: 'Exportar hoja como imagen', run: () => exportPng(ed.nb, ed.page, ed.index) },
-    { icon: 'share', label: 'Exportar cuaderno en PDF', run: () => exportPdf(ed.nb, ed.pages) },
+    { icon: 'share', label: isNote(ed.nb) ? 'Exportar en PDF' : 'Exportar cuaderno en PDF', run: () => exportPdf(ed.nb, ed.pages) },
     { icon: 'mic', label: 'Grabaciones', run: () => audio.list() },
     { icon: 'gear', label: 'Ajustes y tu letra', run: () => onSettings() },
     { icon: 'eraser', label: 'Borrar toda la hoja', danger: true, run: () => { tools.reset(); commit([]); toast('Hoja borrada', 'Deshacer', undo); } },
@@ -735,7 +732,8 @@ function build() {
       audio.player));
 }
 
-export function initEditor(node, exit, change, openSettings) {
+export function initEditor(node, exit, change, openSettings, newNote) {
+  onNewNote = newNote;
   onSettings = openSettings;
   root = node;
   onExit = exit;
@@ -774,14 +772,21 @@ async function syncTabs() {
   bar.tabs.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-export async function openEditor(id) {
+/** Dónde está la hoja en la pantalla. */
+export const pageRect = () => {
+  const s = stage.getBoundingClientRect(), v = ed.view;
+  return { left: s.left + v.x, top: s.top + v.y, width: ed.page.w * v.scale, height: ed.page.h * v.scale };
+};
+
+export async function openEditor(id, pageId) {
   const nb = await db.get('notebooks', id);
   if (!nb) return false;
   const pages = (await Promise.all(nb.pageIds.map((p) => db.get('pages', p)))).filter(Boolean);
   if (!pages.length) pages.push({ id: db.uid(), nbId: id, w: 1000, h: 1414, template: 'lines', paperColor: 'white', items: [] });
   nb.pageIds = pages.map((p) => p.id);
   nb.recordings ||= [];
-  Object.assign(ed, { nb, pages, layer: 0, index: Math.min(nb.lastPage || 0, pages.length - 1), selection: null, action: null, ruler: null, fitted: true,
+  const asked = pages.findIndex((p) => p.id === pageId);
+  Object.assign(ed, { nb, pages, layer: 0, index: asked >= 0 ? asked : Math.min(nb.lastPage || 0, pages.length - 1), selection: null, action: null, ruler: null, fitted: true,
     // En un celular se abre para repasar; con un toque se pasa a editar.
     reading: Math.min(screen.width, screen.height) < 600 });
   if (isDiary(nb)) pages.forEach((p) => { p.date ||= today(); p.tint = nb.cover.color; });

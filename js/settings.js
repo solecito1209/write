@@ -11,6 +11,7 @@ const defaults = {
   laser: { color: '#ff2d55', mode: 'trail', fade: 700 },
   lasso: { mode: 'free', only: 'all' },
   pens: [],
+  sheet: { template: 'lines', paperColor: 'white', spacing: null }, // papel de las hojas sueltas
   colors: ['#1c1c1e', '#0a5bd3', '#d12f2f', '#1f8a4c', '#7b3fb5', '#e8700a'],
   finger: true,
   penSeen: false,

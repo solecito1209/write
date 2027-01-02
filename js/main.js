@@ -1,6 +1,7 @@
 import * as db from './db.js';
-import { initLobby, settingsDialog, showLobby } from './lobby.js';
-import { initEditor, openEditor, closeEditor, offerToday } from './editor.js';
+import { createNote, initLobby, settingsDialog, showLobby } from './lobby.js';
+import { ed, initEditor, openEditor, closeEditor, offerToday, pageRect } from './editor.js';
+import { pageCanvas } from './render.js';
 import { initUpdates, offerUpdate } from './update.js';
 import { toast, closeModals } from './ui.js';
 import { loadLetters } from './myletters.js';
@@ -9,44 +10,66 @@ const lobby = document.querySelector('#lobby');
 const editor = document.querySelector('#editor');
 let inNotebook = false;
 
-function show(editing) {
-  inNotebook = editing;
-  lobby.classList.toggle('back', !editing);
-  lobby.hidden = editing;
-  editor.hidden = !editing;
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    (editing ? editor : lobby).animate(
-      [{ opacity: 0, transform: `scale(${editing ? 0.94 : 1.04})` }, { opacity: 1, transform: 'none' }],
-      { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' });
-  }
-}
+/* ---------- Entrar y salir de una hoja ---------- */
 
-/** La tapa crece desde su sitio y se abre como un cuaderno. */
-function openCover(id) {
-  const cover = document.querySelector(`#lobby [data-id="${CSS.escape(id)}"] .cover`);
-  const r = cover?.getBoundingClientRect();
-  if (!r?.width || r.bottom < 0 || r.top > innerHeight || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const copy = cover.cloneNode(true);
-  copy.querySelectorAll('canvas').forEach((c, i) => c.replaceWith(Object.assign(document.createElement('canvas'), { width: 1, height: 1, hidden: Boolean(i) })));
-  copy.style.cssText += `;position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;margin:0;z-index:60;pointer-events:none;transform-origin:0 50%;will-change:transform`;
+// La hoja tocada crece hasta su sitio en el editor, y al volver encoge hasta su miniatura. Solo se mueve con `transform`.
+const EASE = 'cubic-bezier(.32,.72,0,1)';
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const done = (run) => run.finished.catch(() => {});
+
+/** Sitio de una miniatura; `cut` es la parte de abajo que su marco no deja ver. */
+function boxOf(frame) {
+  const f = frame?.getBoundingClientRect(), r = frame?.querySelector('canvas')?.getBoundingClientRect() || f;
+  if (!r?.width || f.bottom < 0 || f.top > innerHeight) return null;
+  return { left: r.left, top: r.top, width: r.width, cut: Math.max(0, 1 - f.height / r.height) };
+}
+/** Copia de la hoja para moverla entre las dos pantallas. */
+async function copyOf(page, rect) {
+  const copy = await pageCanvas(page, Math.round(Math.min(1500, rect.width * (devicePixelRatio || 1))));
+  copy.className = 'flying';
+  copy.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px`;
   document.body.append(copy);
-  const k = Math.min(innerWidth * 0.8 / r.width, innerHeight * 0.9 / r.height);
-  const x = (innerWidth - r.width * k) / 2 - r.left, y = innerHeight / 2 - r.top - r.height / 2;
-  const at = `translate(${x}px, ${y}px) scale(${k})`;
-  const run = copy.animate([
-    { transform: 'perspective(1600px) translate(0, 0) scale(1)', opacity: 1 },
-    { transform: `perspective(1600px) ${at}`, opacity: 1, offset: 0.5, easing: 'cubic-bezier(.5,0,.7,.4)' },
-    { transform: `perspective(1600px) ${at} rotateY(-100deg)`, opacity: 0.4 },
-  ], { duration: 560, easing: 'cubic-bezier(.2,.8,.25,1)' });
-  run.onfinish = run.oncancel = () => copy.remove();
+  return copy;
+}
+const awayFrom = (big, small) => ({
+  transform: `translate(${small.left - big.left}px, ${small.top - big.top}px) scale(${small.width / big.width})`,
+  clipPath: `inset(0 0 ${small.cut * 100}% 0)`,
+});
+const HOME = { transform: 'none', clipPath: 'inset(0 0 0% 0)' };
+async function vanish(copy) {
+  await done(copy.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, fill: 'forwards' }));
+  copy.remove();
 }
 
-async function open(id) {
+let opening = false, leaving = false;
+/** Abre un cuaderno; `page` es la hoja por la que se entra y `from`, su miniatura. */
+async function open(id, { page, from } = {}) {
+  if (opening || leaving) return; // un doble toque no abre dos veces
+  opening = true;
   closeModals();
-  if (!inNotebook) openCover(id);
-  show(true);
-  if (!await openEditor(id)) exit();
-  else sessionStorage.setItem('apuntes-open', id);
+  const swap = inNotebook;
+  inNotebook = true;
+  const box = !swap && !calm() ? boxOf(from) : null;
+  if (!swap) { document.body.classList.add('crossing'); editor.classList.add('waiting'); }
+  editor.hidden = false;
+  let copy = null;
+  try {
+    if (!await openEditor(id, page)) return await exit();
+    sessionStorage.setItem('apuntes-open', id);
+    if (calm()) return;
+    if (swap) { editor.querySelector('.stage').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 }); return; }
+    const rect = pageRect();
+    if (box) { copy = await copyOf(ed.page, rect); editor.classList.add('landing'); }
+    editor.classList.remove('waiting');
+    editor.animate(box ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: box ? 240 : 320, easing: box ? 'ease-out' : EASE });
+    if (copy) await done(copy.animate([awayFrom(rect, box), HOME], { duration: 440, easing: EASE }));
+  } finally {
+    opening = false;
+    editor.classList.remove('waiting', 'landing');
+    if (!swap) document.body.classList.remove('crossing');
+    lobby.hidden = inNotebook;
+    if (copy) vanish(copy);
+  }
 }
 
 let switching = false;
@@ -61,14 +84,36 @@ async function change(id) {
 }
 
 async function exit() {
-  const left = sessionStorage.getItem('apuntes-open');
-  await closeEditor();
-  sessionStorage.removeItem('apuntes-open');
-  show(false);
-  await showLobby();
-  // El cuaderno vuelve a su sitio en la estantería.
-  const cover = left && document.querySelector(`#lobby [data-id="${CSS.escape(left)}"] .cover`);
-  if (cover && !matchMedia('(prefers-reduced-motion: reduce)').matches) cover.animate([{ transform: 'perspective(900px) scale(1.35) rotateY(-28deg)' }, { transform: 'none' }], { duration: 520, easing: getComputedStyle(document.documentElement).getPropertyValue('--spring') || 'ease-out' });
+  if (leaving) return;
+  leaving = true;
+  let copy = null;
+  try {
+    const page = ed.page, rect = page && pageRect(), id = ed.nb?.id;
+    await closeEditor();
+    sessionStorage.removeItem('apuntes-open');
+    if (page && !calm()) copy = await copyOf(page, rect);
+    document.body.classList.add('crossing');
+    editor.classList.add('landing');
+    lobby.hidden = false;
+    await showLobby(id);
+    inNotebook = false;
+    if (copy) {
+      const target = [...lobby.querySelectorAll(`[data-page="${CSS.escape(page.id)}"]`)].find((n) => n.offsetWidth);
+      target?.scrollIntoView({ block: 'nearest' });
+      const box = boxOf(target);
+      editor.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-out', fill: 'forwards' }).id = 'out';
+      await done(copy.animate(box ? [HOME, awayFrom(rect, box)] : [{ transform: 'none', opacity: 1 }, { transform: 'scale(.94)', opacity: 0 }], { duration: box ? 400 : 240, easing: EASE, fill: 'forwards' }));
+    }
+  } finally {
+    inNotebook = false;
+    editor.hidden = true;
+    lobby.hidden = false;
+    editor.getAnimations().forEach((a) => a.cancel());
+    editor.classList.remove('landing');
+    document.body.classList.remove('crossing');
+    if (copy) vanish(copy);
+    leaving = false;
+  }
   offerUpdate();
 }
 
@@ -82,9 +127,9 @@ async function init() {
   navigator.storage?.persist?.();
   initLobby(lobby, open);
   await loadLetters();
-  initEditor(editor, exit, change, () => settingsDialog(true));
+  initEditor(editor, exit, change, () => settingsDialog(true), async (folderId) => change(await createNote(folderId)));
   const last = sessionStorage.getItem('apuntes-open');
-  if (last) await open(last); else { show(false); await showLobby(); }
+  if (last) await open(last); else { editor.hidden = true; lobby.hidden = false; await showLobby(); }
   initUpdates(() => inNotebook);
 }
 
